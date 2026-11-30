@@ -4,6 +4,7 @@ import re
 import subprocess
 import time
 import wave
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -88,6 +89,7 @@ def measure(binary, mode, speed):
     }
     if speed == 1:
         entry["matched_blocks"], entry["PCM_position_changes"] = matching_samples(np.fromfile(capture, dtype="<i2"))
+        (OUT / (name + ".s16.z")).write_bytes(zlib.compress(capture.read_bytes()))
     capture.unlink()
     print(json.dumps(entry), flush=True)
     return entry
