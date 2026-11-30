@@ -1,0 +1,81 @@
+name: Build private LiLite 1.0.50
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detail-row:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Assemble and test the video detail row
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install binutils-aarch64-linux-gnu
+          python3 -m venv "$RUNNER_TEMP/row-tests"
+          "$RUNNER_TEMP/row-tests/bin/pip" -q install unicorn==2.1.4
+          bash Tools/ViewerCount150/build_row.sh "$RUNNER_TEMP/row.bin"
+          "$RUNNER_TEMP/row-tests/bin/python" Tools/ViewerCount150/test_row.py "$RUNNER_TEMP/row.bin"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: detail-row
+          path: ${{ runner.temp }}/row.bin
+          retention-days: 1
+
+  ipa:
+    needs: detail-row
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: detail-row
+          path: ${{ runner.temp }}
+      - name: Test viewer-count responses and build the iOS framework
+        run: |
+          cd Tools/ViewerCount150
+          xcrun swiftc -parse-as-library ViewerCount.swift ViewerCountTests.swift -o "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests"
+          xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -target arm64-apple-ios17.0 -O -parse-as-library -emit-library -module-name LiLiteViewers \
+            -Xlinker -install_name -Xlinker @rpath/LiLiteViewers.framework/LiLiteViewers \
+            -Xlinker -compatibility_version -Xlinker 1.0 -Xlinker -current_version -Xlinker 1.0 \
+            -Xlinker -no_adhoc_codesign -o "$RUNNER_TEMP/LiLiteViewers" ViewerCount.swift
+          xcrun nm -gU "$RUNNER_TEMP/LiLiteViewers" > "$RUNNER_TEMP/exports"
+          grep -F ' _LiLite150WriteOnlineView' "$RUNNER_TEMP/exports"
+      - name: Package the official 1.0.50 release with the private changes
+        run: |
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/official.ipa" \
+            https://github.com/liuliuya2333/LiLite/releases/download/v1.0.50/LiLite-1.0.50-unsigned.ipa
+          mkdir -p dist
+          python3 Tools/ViewerCount150/package_ipa.py "$RUNNER_TEMP/official.ipa" \
+            "$RUNNER_TEMP/row.bin" "$RUNNER_TEMP/LiLiteViewers" dist/LiLite-1.0.50.02-unsigned.ipa
+      - name: Validate imports and trial-sign a separate copy
+        run: |
+          mkdir "$RUNNER_TEMP/signing-test"
+          unzip -q dist/LiLite-1.0.50.02-unsigned.ipa -d "$RUNNER_TEMP/signing-test"
+          app="$RUNNER_TEMP/signing-test/Payload/PiliNative.app"
+          framework="$app/Frameworks/LiLiteViewers.framework"
+          xcrun dyld_info -validate_only "$app/PiliNative" "$framework/LiLiteViewers"
+          xcrun dyld_info -imports "$app/PiliNative" > "$RUNNER_TEMP/imports"
+          grep -F '_LiLite150WriteOnlineView' "$RUNNER_TEMP/imports"
+          codesign --force --sign - "$framework"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          shasum -a 256 dist/*.ipa
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: LiLite-1.0.50.02-unsigned
+          path: dist/LiLite-1.0.50.02-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

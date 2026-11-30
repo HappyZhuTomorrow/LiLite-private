@@ -1,0 +1,146 @@
+"""Link the private detail-row adapter into the official LiLite 1.0.50 (75) image."""
+
+import hashlib
+import struct
+
+
+OFFICIAL_SHA256 = "b217fcb431d38175cc262a22370c38ea871ac5b792a74f51963dd0383a23ddeb"
+ROW = 0x3310100
+GOT = 0x34CCD28
+CALL_SITE = 0xEC1214
+FACTORY = b"_LiLite150WriteOnlineView\0"
+FRAMEWORK = b"@executable_path/Frameworks/LiLiteViewers.framework/LiLiteViewers\0"
+
+
+def align(value, alignment):
+    return (value + alignment - 1) & -alignment
+
+
+def u32(data, offset):
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def put32(data, offset, value):
+    struct.pack_into("<I", data, offset, value)
+
+
+def link_detail(original: bytes, adapter: bytes) -> bytes:
+    if hashlib.sha256(original).hexdigest() != OFFICIAL_SHA256:
+        raise ValueError("Expected the original unsigned 1.0.50 (75) executable")
+    if not adapter or len(adapter) % 4 or len(adapter) > 0x3314000 - ROW:
+        raise ValueError("Invalid 1.0.50 detail-row adapter size")
+    if any(original[ROW:ROW + len(adapter)]) or any(original[GOT:GOT + 8]):
+        raise ValueError("Unexpected contents in reserved detail-row space")
+
+    command_count, command_bytes = struct.unpack_from("<II", original, 16)
+    commands = []
+    pos = 32
+    for _ in range(command_count):
+        size = u32(original, pos + 4)
+        commands.append(bytearray(original[pos:pos + size]))
+        pos += size
+    segments = {bytes(c[8:24]).rstrip(b"\0"): c for c in commands if u32(c, 0) == 0x19}
+    by_type = {u32(c, 0): c for c in commands}
+    fixups = by_type[0x80000034]  # LC_DYLD_CHAINED_FIXUPS
+    symbols = by_type[2]          # LC_SYMTAB
+    dynamic = by_type[11]         # LC_DYSYMTAB
+
+    # Append to the existing __TEXT segment without moving any mapped section.
+    text = segments[b"__TEXT"]
+    text_sections = u32(text, 64)
+    text.extend(struct.pack("<16s16sQQ8I", b"__llviewer_row", b"__TEXT",
+                            0x100000000 + ROW, len(adapter), ROW, 8, 0, 0,
+                            0x80000400, 0, 0, 0))
+    put32(text, 4, len(text))
+    put32(text, 64, text_sections + 1)
+    const = segments[b"__DATA_CONST"]
+    got_header = len(const) - 80
+    if const[got_header:got_header + 16].rstrip(b"\0") != b"__got":
+        raise ValueError("Expected the final __DATA_CONST section to be __got")
+    got_address, got_size = struct.unpack_from("<QQ", const, got_header + 32)
+    if got_address + got_size != 0x100000000 + GOT:
+        raise ValueError("Unexpected end of __got")
+    struct.pack_into("<Q", const, got_header + 40, got_size + 8)
+
+    # Rebuild the chained import table in its original position at the start
+    # of __LINKEDIT. Existing indices and string offsets are relative to their
+    # tables, so appending one entry preserves every original import.
+    fx_offset, fx_size = struct.unpack_from("<II", fixups, 8)
+    fx = bytearray(original[fx_offset:fx_offset + fx_size])
+    version, _, imports, names, count, fmt, compressed = struct.unpack_from("<7I", fx)
+    if (version, fmt, compressed) != (0, 1, 0) or imports + count * 4 != names:
+        raise ValueError("Unexpected chained import layout")
+    dylibs = {0xC, 0x80000018, 0x8000001F, 0x80000023, 0x20}
+    ordinal = 1 + sum(u32(c, 0) in dylibs for c in commands)
+    if ordinal != 81:
+        raise ValueError("Unexpected framework ordinal")
+    import_record = struct.pack("<I", ordinal | ((len(fx) - names) << 9))
+    fx[names:names] = import_record
+    fx.extend(FACTORY)
+    fx.extend(bytes(align(len(fx), 8) - len(fx)))
+    put32(fx, 12, names + 4)
+    put32(fx, 16, count + 1)
+    put32(fixups, 12, len(fx))
+    growth = len(fx) - fx_size
+
+    # Keep the export trie, function starts and data-in-code at the same
+    # relative positions after the resized fixups block.
+    for kind in (0x80000033, 0x26, 0x29):
+        cmd = by_type[kind]
+        put32(cmd, 8, u32(cmd, 8) + growth)
+    sym_offset, sym_count, str_offset, str_size = struct.unpack_from("<4I", symbols, 8)
+    ind_offset, ind_count = struct.unpack_from("<II", dynamic, 56)
+    if (sym_offset + sym_count * 16 != ind_offset or
+            u32(const, got_header + 68) + got_size // 8 != ind_count or
+            str_offset + str_size != len(original)):
+        raise ValueError("Unexpected symbol table layout")
+    # Only __mh_execute_header is section-defined in this stripped binary
+    # (section 1). All data symbols after our new __TEXT section are undefined.
+    # Check this before keeping their original section ordinals.
+    for _, kind, section, _, _ in struct.iter_unpack("<IBBHQ", original[sym_offset:ind_offset]):
+        if section > text_sections:
+            raise ValueError(f"Existing nlist requires a section-number change ({kind}, {section})")
+    result = bytearray(original[:fx_offset])
+    result.extend(fx)
+    result.extend(original[fx_offset + fx_size:ind_offset])
+    # N_UNDF|N_EXT, non-lazy reference, two-level framework ordinal.
+    result.extend(struct.pack("<IBBHQ", str_size, 1, 0, ordinal << 8, 0))
+    put32(symbols, 8, sym_offset + growth)
+    put32(symbols, 12, sym_count + 1)
+    put32(dynamic, 28, u32(dynamic, 28) + 1)  # nundefsym
+    put32(dynamic, 56, len(result))
+    put32(dynamic, 60, ind_count + 1)
+    result.extend(original[ind_offset:ind_offset + 4 * ind_count])
+    result.extend(struct.pack("<I", sym_count))
+    result.extend(bytes(align(len(result), 8) - len(result)))
+    new_str_offset = len(result)
+    result.extend(original[str_offset:])
+    result.extend(FACTORY)
+    result.extend(bytes(align(len(result), 8) - len(result)))
+    put32(symbols, 16, new_str_offset)
+    put32(symbols, 20, len(result) - new_str_offset)
+    linkedit = segments[b"__LINKEDIT"]
+    file_offset, = struct.unpack_from("<Q", linkedit, 40)
+    file_size = len(result) - file_offset
+    struct.pack_into("<Q", linkedit, 48, file_size)
+    struct.pack_into("<Q", linkedit, 32, align(file_size, 0x4000))
+
+    # Extend the last existing DYLD_CHAINED_PTR_64_OFFSET chain by one slot.
+    # The next field counts 4-byte strides; the import ordinal indexes fx.
+    last, = struct.unpack_from("<Q", result, GOT - 8)
+    if last >> 63 != 1 or (last >> 51) & 0xFFF:
+        raise ValueError("Expected the final existing GOT bind to terminate its chain")
+    struct.pack_into("<QQ", result, GOT - 8, last | (2 << 51), (1 << 63) | count)
+    dylib_size = align(24 + len(FRAMEWORK), 8)
+    commands.append(struct.pack("<6I", 0xC, dylib_size, 24, 0, 0x10000, 0x10000)
+                    + FRAMEWORK.ljust(dylib_size - 24, b"\0"))
+    new_commands = b"".join(commands)
+    if any(original[32 + command_bytes:32 + len(new_commands)]):
+        raise ValueError("Insufficient Mach-O header padding")
+    struct.pack_into("<II", result, 16, command_count + 1, len(new_commands))
+    result[32:32 + len(new_commands)] = new_commands
+    if result[CALL_SITE:CALL_SITE + 4] != bytes.fromhex("5f5701f9"):
+        raise ValueError("Unexpected ArchiveMetadata.trailing initialization")
+    put32(result, CALL_SITE, 0x94000000 | ((ROW - CALL_SITE) // 4))
+    result[ROW:ROW + len(adapter)] = adapter
+    return bytes(result)
