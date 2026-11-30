@@ -28,7 +28,7 @@ jobs:
           echo 'ee21092a5ee427353392360929dc64645c54479aefdb5babc5cfbb5fad626209  mpv.tar.gz' | sha256sum -c
           tar -xf mpv.tar.gz
           cd mpv-0.41.0
-          meson setup out -Dauto_features=disabled -Dlua=enabled -Dpulse=enabled -Dlibmpv=false --buildtype=release
+          meson setup out -Dauto_features=disabled -Dgl=disabled -Dlua=enabled -Dpulse=enabled -Dlibmpv=false --buildtype=release
           ninja -C out -j4 mpv
           cp out/mpv ../stock
           git apply "$GITHUB_WORKSPACE/Tools/ViewerCount150/Checks/video_clock.patch"
