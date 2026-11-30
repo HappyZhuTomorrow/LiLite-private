@@ -19,8 +19,10 @@ enum CardCoverBlend {
         // The host clamps its closing page transform to 0.05...1.5.
         let landingScale = min(1.5, max(0.05, max(cover.width / hero.width, cover.height / hero.height)))
         let scale = fill + (1 / landingScale - fill) * alpha
-        let w = cover.width * scale, h = cover.height * scale
-        return CGRect(x: (hero.width - w) / 2, y: (hero.height - h) / 2, width: w, height: h)
+        let size = CGSize(width: cover.width * scale, height: cover.height * scale)
+        let x: CGFloat = (hero.width - size.width) * 0.5
+        let y: CGFloat = (hero.height - size.height) * 0.5
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
     }
 }
 
