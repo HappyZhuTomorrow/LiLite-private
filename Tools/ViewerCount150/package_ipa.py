@@ -14,11 +14,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from patch_mpv_now_playing_1_0_50 import EXECUTABLE, INSTRUCTIONS, OFFICIAL_IPA_SHA256
 
 
-REVISION = "03"
+REVISION = "04"
 APP = "Payload/PiliNative.app"
 FRAMEWORK = "LiLiteViewers"
 FRAMEWORK_PATH = f"{APP}/Frameworks/{FRAMEWORK}.framework"
-ADAPTERS_SHA256 = "7c77a3717b271d3c2cd642f970d289051c1ac62a2afbd15b2f9450b38de166b1"
+ADAPTERS_SHA256 = "a31a3361b78358b473b9050b962cd85f2cb4eae269251c94152686918f203a44"
+CARD_CLOSE = (
+    # Both a Back tap and the start of an interactive pop stage this scene.
+    (0x12E1A84, "f40300aa", "67ba8094"),  # bl LiLite150StageCardCover
+)
 AUDIO_RESUME = (
     # Append a zero-initialized, per-player flag to this build's MPContext.
     # The existing talloc parent, allocation name and all public offsets stay intact.
@@ -60,7 +64,7 @@ def private_executable(original: bytes, row: bytes) -> bytes:
     adapters = bytearray(row)
     adapters[128:144] = literal
     binary = bytearray(link_detail(original, adapters))
-    for offset, expected_hex, replacement_hex in (*INSTRUCTIONS, *ABOUT, *AUDIO_RESUME):
+    for offset, expected_hex, replacement_hex in (*INSTRUCTIONS, *ABOUT, *AUDIO_RESUME, *CARD_CLOSE):
         expected, replacement = bytes.fromhex(expected_hex), bytes.fromhex(replacement_hex)
         if len(expected) != len(replacement) or binary[offset:offset + len(expected)] != expected:
             raise ValueError(f"Unexpected official instruction at {offset:#x}")

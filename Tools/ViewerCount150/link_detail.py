@@ -8,7 +8,7 @@ OFFICIAL_SHA256 = "b217fcb431d38175cc262a22370c38ea871ac5b792a74f51963dd0383a23d
 ROW = 0x3310100
 GOT = 0x34CCD28
 CALL_SITE = 0xEC1214
-FACTORY = b"_LiLite150WriteOnlineView\0"
+IMPORTS = (b"_LiLite150WriteOnlineView\0", b"_LiLite150BeginCardCover\0")
 FRAMEWORK = b"@executable_path/Frameworks/LiLiteViewers.framework/LiLiteViewers\0"
 
 
@@ -29,7 +29,7 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
         raise ValueError("Expected the original unsigned 1.0.50 (75) executable")
     if not adapter or len(adapter) % 4 or len(adapter) > 0x3314000 - ROW:
         raise ValueError("Invalid 1.0.50 detail-row adapter size")
-    if any(original[ROW:ROW + len(adapter)]) or any(original[GOT:GOT + 8]):
+    if any(original[ROW:ROW + len(adapter)]) or any(original[GOT:GOT + 8 * len(IMPORTS)]):
         raise ValueError("Unexpected contents in reserved detail-row space")
 
     command_count, command_bytes = struct.unpack_from("<II", original, 16)
@@ -60,11 +60,11 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     got_address, got_size = struct.unpack_from("<QQ", const, got_header + 32)
     if got_address + got_size != 0x100000000 + GOT:
         raise ValueError("Unexpected end of __got")
-    struct.pack_into("<Q", const, got_header + 40, got_size + 8)
+    struct.pack_into("<Q", const, got_header + 40, got_size + 8 * len(IMPORTS))
 
     # Rebuild the chained import table in its original position at the start
     # of __LINKEDIT. Existing indices and string offsets are relative to their
-    # tables, so appending one entry preserves every original import.
+    # tables, so appending entries preserves every original import.
     fx_offset, fx_size = struct.unpack_from("<II", fixups, 8)
     fx = bytearray(original[fx_offset:fx_offset + fx_size])
     version, _, imports, names, count, fmt, compressed = struct.unpack_from("<7I", fx)
@@ -74,12 +74,14 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     ordinal = 1 + sum(u32(c, 0) in dylibs for c in commands)
     if ordinal != 81:
         raise ValueError("Unexpected framework ordinal")
-    import_record = struct.pack("<I", ordinal | ((len(fx) - names) << 9))
-    fx[names:names] = import_record
-    fx.extend(FACTORY)
+    records = bytearray()
+    for name in IMPORTS:
+        records.extend(struct.pack("<I", ordinal | ((len(fx) - names) << 9)))
+        fx.extend(name)
+    fx[names:names] = records
     fx.extend(bytes(align(len(fx), 8) - len(fx)))
-    put32(fx, 12, names + 4)
-    put32(fx, 16, count + 1)
+    put32(fx, 12, names + len(records))
+    put32(fx, 16, count + len(IMPORTS))
     put32(fixups, 12, len(fx))
     growth = len(fx) - fx_size
 
@@ -104,18 +106,22 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     result.extend(fx)
     result.extend(original[fx_offset + fx_size:ind_offset])
     # N_UNDF|N_EXT, non-lazy reference, two-level framework ordinal.
-    result.extend(struct.pack("<IBBHQ", str_size, 1, 0, ordinal << 8, 0))
+    string_cursor = str_size
+    for name in IMPORTS:
+        result.extend(struct.pack("<IBBHQ", string_cursor, 1, 0, ordinal << 8, 0))
+        string_cursor += len(name)
     put32(symbols, 8, sym_offset + growth)
-    put32(symbols, 12, sym_count + 1)
-    put32(dynamic, 28, u32(dynamic, 28) + 1)  # nundefsym
+    put32(symbols, 12, sym_count + len(IMPORTS))
+    put32(dynamic, 28, u32(dynamic, 28) + len(IMPORTS))  # nundefsym
     put32(dynamic, 56, len(result))
-    put32(dynamic, 60, ind_count + 1)
+    put32(dynamic, 60, ind_count + len(IMPORTS))
     result.extend(original[ind_offset:ind_offset + 4 * ind_count])
-    result.extend(struct.pack("<I", sym_count))
+    for index in range(len(IMPORTS)):
+        result.extend(struct.pack("<I", sym_count + index))
     result.extend(bytes(align(len(result), 8) - len(result)))
     new_str_offset = len(result)
     result.extend(original[str_offset:])
-    result.extend(FACTORY)
+    result.extend(b"".join(IMPORTS))
     result.extend(bytes(align(len(result), 8) - len(result)))
     put32(symbols, 16, new_str_offset)
     put32(symbols, 20, len(result) - new_str_offset)
@@ -125,12 +131,16 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     struct.pack_into("<Q", linkedit, 48, file_size)
     struct.pack_into("<Q", linkedit, 32, align(file_size, 0x4000))
 
-    # Extend the last existing DYLD_CHAINED_PTR_64_OFFSET chain by one slot.
+    # Extend the last existing DYLD_CHAINED_PTR_64_OFFSET chain.
     # The next field counts 4-byte strides; the import ordinal indexes fx.
     last, = struct.unpack_from("<Q", result, GOT - 8)
     if last >> 63 != 1 or (last >> 51) & 0xFFF:
         raise ValueError("Expected the final existing GOT bind to terminate its chain")
-    struct.pack_into("<QQ", result, GOT - 8, last | (2 << 51), (1 << 63) | count)
+    struct.pack_into("<Q", result, GOT - 8, last | (2 << 51))
+    for index in range(len(IMPORTS)):
+        next_slot = 2 if index + 1 < len(IMPORTS) else 0
+        struct.pack_into("<Q", result, GOT + 8 * index,
+                         (1 << 63) | (next_slot << 51) | (count + index))
     dylib_size = align(24 + len(FRAMEWORK), 8)
     commands.append(struct.pack("<6I", 0xC, dylib_size, 24, 0, 0x10000, 0x10000)
                     + FRAMEWORK.ljust(dylib_size - 24, b"\0"))

@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRIVATE_VERSION: 1.0.50.03
+  PRIVATE_VERSION: 1.0.50.04
 
 jobs:
   detail-row:
@@ -43,18 +43,21 @@ jobs:
         with:
           name: detail-row
           path: ${{ runner.temp }}
-      - name: Test viewer-count responses and build the iOS framework
+      - name: Test the viewer count and card geometry, then build the iOS framework
         run: |
           cd Tools/ViewerCount150
           xcrun swiftc -parse-as-library ViewerCount.swift ViewerCountTests.swift -o "$RUNNER_TEMP/tests"
           "$RUNNER_TEMP/tests"
+          xcrun swiftc -parse-as-library CardCover.swift CardCoverTests.swift -o "$RUNNER_TEMP/card-tests"
+          "$RUNNER_TEMP/card-tests"
           xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -target arm64-apple-ios17.0 -O -parse-as-library -emit-library -module-name LiLiteViewers \
             -Xlinker -install_name -Xlinker @rpath/LiLiteViewers.framework/LiLiteViewers \
             -Xlinker -compatibility_version -Xlinker 1.0 -Xlinker -current_version -Xlinker 1.0 \
-            -Xlinker -no_adhoc_codesign -o "$RUNNER_TEMP/LiLiteViewers" ViewerCount.swift
+            -Xlinker -no_adhoc_codesign -o "$RUNNER_TEMP/LiLiteViewers" ViewerCount.swift CardCover.swift
           xcrun nm -gU "$RUNNER_TEMP/LiLiteViewers" > "$RUNNER_TEMP/exports"
           grep -F ' _LiLite150WriteOnlineView' "$RUNNER_TEMP/exports"
+          grep -F ' _LiLite150BeginCardCover' "$RUNNER_TEMP/exports"
       - name: Package the official 1.0.50 release with the private changes
         run: |
           curl -fLsS --retry 3 -o "$RUNNER_TEMP/official.ipa" \
@@ -62,13 +65,15 @@ jobs:
           mkdir -p dist
           python3 Tools/ViewerCount150/package_ipa.py "$RUNNER_TEMP/official.ipa" \
             "$RUNNER_TEMP/row.bin" "$RUNNER_TEMP/LiLiteViewers" "dist/LiLite-$PRIVATE_VERSION-unsigned.ipa"
-      - name: Test mpv foreground audio behavior in the original and packaged executable
+      - name: Exercise mpv audio and card transition routes in the original and packaged executables
         run: |
           python3 -m venv "$RUNNER_TEMP/mpv-tests"
           "$RUNNER_TEMP/mpv-tests/bin/pip" -q install unicorn==2.1.4
           "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_foreground_audio.py "$RUNNER_TEMP/official.ipa" --original
           "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_foreground_audio.py "dist/LiLite-$PRIVATE_VERSION-unsigned.ipa"
           "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_resume_clock.py "dist/LiLite-$PRIVATE_VERSION-unsigned.ipa"
+          "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_card_cover.py "$RUNNER_TEMP/official.ipa" --original
+          "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_card_cover.py "dist/LiLite-$PRIVATE_VERSION-unsigned.ipa"
       - name: Validate imports and trial-sign a separate copy
         run: |
           mkdir "$RUNNER_TEMP/signing-test"
@@ -78,6 +83,7 @@ jobs:
           xcrun dyld_info -validate_only "$app/PiliNative" "$framework/LiLiteViewers"
           xcrun dyld_info -imports "$app/PiliNative" > "$RUNNER_TEMP/imports"
           grep -F '_LiLite150WriteOnlineView' "$RUNNER_TEMP/imports"
+          grep -F '_LiLite150BeginCardCover' "$RUNNER_TEMP/imports"
           codesign --force --sign - "$framework"
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
@@ -89,3 +95,13 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  card-transition:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the rendered card crossfade and canceled gesture in UIKit
+        run: bash Tools/ViewerCount150/Checks/test_card_cover_simulator.sh
