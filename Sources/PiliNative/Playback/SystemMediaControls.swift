@@ -117,7 +117,8 @@ struct SystemMediaTitle {
       guard playing || ownsSession else { return }
       if playing, let item = player.playbackItem, activatedItem !== item {
         activatedItem = item
-        try? AVAudioSession.sharedInstance().setActive(true)
+        do { try AVAudioSession.sharedInstance().setActive(true) }
+        catch { if activatedItem === item { activatedItem = nil } }
       } else if player.timeControlStatus == .paused {
         activatedItem = nil
       }
