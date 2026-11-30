@@ -57,6 +57,10 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                             try await exercise(in: controller.view, sharedStage: sharedStage,
                                                fromMarker: fromMarker, ending: ending)
                         }
+                        if !fromMarker {
+                            try await exercise(in: controller.view, sharedStage: sharedStage,
+                                               fromMarker: false, ending: .sourceScrolled)
+                        }
                     }
                 }
                 result = String(format: "PASS: minimum target/reference %.3f; minimum neighbor/reference %.3f. Stage fade, removal, live badge and cancellation passed",
@@ -68,7 +72,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
     }
 
     private struct Failure: Error, CustomStringConvertible { let description: String }
-    private enum Ending { case commit(extraFrames: Int), cancel }
+    private enum Ending { case commit(extraFrames: Int), cancel, sourceScrolled }
 
     private func pixel(in view: UIView, at point: CGPoint, presented: Bool = false) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 4)
@@ -128,11 +132,11 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
 
         // Apply the same clip used by the host. The shared-stage layout stores that clip
         // in page-local coordinates after its own transform. Sample real composited pixels.
-        func pose(_ p: CGFloat) {
+        func pose(_ p: CGFloat, horizontalOffset: CGFloat = 0) {
             let s = 1 - 0.5 * p
             page.transform = CGAffineTransform(scaleX: s, y: s)
-            page.center = CGPoint(x: full.midX, y: hero.midY + s * (full.midY - hero.midY))
-            let world = CGRect(x: card.minX * p, y: card.minY * p,
+            page.center = CGPoint(x: full.midX + horizontalOffset, y: hero.midY + s * (full.midY - hero.midY))
+            let world = CGRect(x: card.minX * p + horizontalOffset, y: card.minY * p,
                                width: full.width + p * (card.width - full.width),
                                height: full.height + p * (card.height - full.height))
             clip.frame = stage.convert(world, from: ground)
@@ -166,6 +170,42 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             let video = pixel(in: ground, at: center)
             guard page.subviews.isEmpty, video[0] > 240, video[2] < 12 else {
                 throw Failure(description: "Canceled pop retained cover or altered video")
+            }
+            return
+        }
+        if case .sourceScrolled = ending {
+            fixture.removeFromSuperview()
+            marker.removeFromSuperview()
+            let replacement = UIView(frame: cover)
+            replacement.backgroundColor = .cyan
+            under.addSubview(replacement)
+            // A missing origin uses the host's shallow 0.86x recede, well away
+            // from the original card. A reused cell must never get its old cover.
+            let fallback = UIViewPropertyAnimator(duration: 0.17, curve: .linear) {
+                page.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+                page.center = CGPoint(x: full.midX, y: full.midY)
+                let smaller = full.insetBy(dx: full.width * 0.07, dy: full.height * 0.07)
+                clip.frame = stage.convert(smaller, from: ground)
+                stage.alpha = 0
+            }
+            var ended = false
+            fallback.addCompletion { _ in ended = true }
+            fallback.startAnimation()
+            for _ in 0..<90 {
+                await NextDisplayFrame.wait()
+                if ended { break }
+            }
+            guard ended else { throw Failure(description: "Original fallback transition did not finish") }
+            await NextDisplayFrame.wait()
+            let visible = pixel(in: ground, at: center, presented: true)
+            guard visible[1] > 240, visible[2] > 240 else {
+                throw Failure(description: "Missing source installed stale artwork over reused cell: \(visible)")
+            }
+            dim.removeFromSuperview()
+            stage.removeFromSuperview()
+            for _ in 0..<3 { await NextDisplayFrame.wait() }
+            guard under.subviews.elementsEqual([cellBackground, replacement], by: { $0 === $1 }) else {
+                throw Failure(description: "Reused cell retained a cover after the fallback")
             }
             return
         }
@@ -212,9 +252,69 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
 
         // The host sets the stage's *model* alpha straight to zero. It is the
         // presentation layer that traverses the intermediate values during the fade.
+        let moving = extraFrames > 0
+        let explicitTransform = moving && sharedStage
+        let springKey = "LiLite.test.player-transform"
+        // In a shared stage the real host adds a filling CA spring to the
+        // page, leaving its model transform alone. Its mask takes the inverse
+        // map so its *on-screen* frame still follows the closing card.
+        func pageMap(_ progress: CGFloat, offset: CGFloat) -> CGAffineTransform {
+            let scale = 1 - 0.5 * progress
+            return CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                     tx: full.midX * (1 - scale) + offset, ty: hero.midY * (1 - scale))
+        }
+        func layerTransform(_ map: CGAffineTransform) -> NSValue {
+            let cx = full.midX, cy = full.midY
+            // CALayer scales around its anchor at the page center.
+            let local = CGAffineTransform(a: map.a, b: 0, c: 0, d: map.d,
+                                          tx: map.tx - cx * (1 - map.a), ty: map.ty - cy * (1 - map.d))
+            return NSValue(caTransform3D: CATransform3DMakeAffineTransform(local))
+        }
+        let startMap = pageMap(0.91, offset: 42)
+        let endMap = pageMap(1, offset: 0)
+        if explicitTransform {
+            let p: CGFloat = 0.91
+            let startClip = CGRect(x: card.minX * p + 42, y: card.minY * p,
+                                   width: full.width + p * (card.width - full.width),
+                                   height: full.height + p * (card.height - full.height))
+            page.transform = .identity
+            page.center = CGPoint(x: full.midX, y: full.midY)
+            clip.frame = startClip.applying(startMap.inverted())
+            let hold = CABasicAnimation(keyPath: "transform")
+            hold.fromValue = layerTransform(startMap)
+            hold.toValue = hold.fromValue
+            hold.duration = 0.001
+            hold.fillMode = .forwards
+            hold.isRemovedOnCompletion = false
+            page.layer.add(hold, forKey: springKey)
+            try await settle()
+        } else if moving {
+            pose(0.91, horizontalOffset: 42)
+            try await settle()
+        }
         fixture.alpha = 0.2
-        let fade = UIViewPropertyAnimator(duration: 0.17, curve: .linear) { stage.alpha = 0 }
+        if explicitTransform {
+            let spring = CASpringAnimation(keyPath: "transform")
+            spring.damping = 32
+            spring.stiffness = 360
+            spring.fromValue = layerTransform(startMap)
+            spring.toValue = layerTransform(endMap)
+            spring.duration = spring.settlingDuration
+            spring.speed = Float(spring.duration / 0.2)
+            spring.fillMode = .forwards
+            spring.isRemovedOnCompletion = false
+            page.layer.add(spring, forKey: springKey)
+        }
+        let fade = UIViewPropertyAnimator(duration: 0.17, curve: .linear) {
+            if explicitTransform {
+                clip.frame = card.applying(endMap.inverted())
+            } else if moving {
+                pose(1)
+            }
+            stage.alpha = 0
+        }
         var completed = false, intermediateFrames = 0
+        var exposedEdgeFrames = 0, divergentTransformFrames = 0
         fade.addCompletion { _ in completed = true }
         fade.startAnimation()
         for i in 0..<90 {
@@ -222,15 +322,42 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             let stageOpacity = CGFloat(stage.layer.presentation()?.opacity ?? stage.layer.opacity)
             if stageOpacity > 0.01, stageOpacity < 0.99, stage.alpha == 0 {
                 intermediateFrames += 1
+                if explicitTransform, let visible = page.layer.presentation(),
+                   abs(page.layer.affineTransform().a - visible.affineTransform().a) > 0.2 {
+                    divergentTransformFrames += 1
+                }
             }
             if extraFrames == 0, stageOpacity < 0.32 {
                 fixture.alpha = 1 - 0.8 * stageOpacity / 0.32
+            }
+            // In the moving case the left of the target is still outside the
+            // approaching clip. Only the dim live list cell may be visible there.
+            if moving, let s = stage.layer.presentation(), let g = ground.layer.presentation(),
+               let mask = s.mask, stageOpacity > 0.01, stageOpacity < 0.99 {
+                let edge = CGPoint(x: cover.minX + 5, y: cover.midY)
+                let visibleClip = s.convert(mask.frame, to: g)
+                if visibleClip.minX > edge.x + 4 {
+                    let source = pixel(in: under, at: edge, presented: true)
+                    let shown = pixel(in: ground, at: edge, presented: true)
+                    if source[2] < 100 {
+                        exposedEdgeFrames += 1
+                        guard abs(Int(shown[2]) - Int(source[2])) < 22 else {
+                            throw Failure(description: "Cover escaped the moving clip: \(shown) vs \(source)")
+                        }
+                    }
+                }
             }
             try sample("fade-\(i)")
             if completed { break }
         }
         guard completed, intermediateFrames >= 2 else {
             throw Failure(description: "Stage fade did not provide intermediate presentation frames: \(intermediateFrames)")
+        }
+        guard !moving || exposedEdgeFrames > 0 else {
+            throw Failure(description: "No sample of the moving clip before landing")
+        }
+        guard !explicitTransform || divergentTransformFrames > 0 else {
+            throw Failure(description: "Missing shared-stage model/presentation transform separation")
         }
         stage.removeFromSuperview()
         dim.removeFromSuperview()
