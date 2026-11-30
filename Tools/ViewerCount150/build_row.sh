@@ -15,6 +15,10 @@ aarch64-linux-gnu-as "$source_dir/DetailRow.s" -o "$tmp/detail.o"
 aarch64-linux-gnu-as "$source_dir/AudioResume.s" -o "$tmp/resume.o"
 aarch64-linux-gnu-ld -e _LiLite150DetailRow -Ttext=0x103310100 \
     --section-start=.lilite_resume=0x103310190 \
+    --section-start=.lilite_clock=0x103310280 \
+    --section-start=.lilite_reset=0x1033103c0 \
+    --section-start=.lilite_retry=0x1033103e0 \
+    --defsym=LiLite150ReleaseX19=0x10296dc5c \
     --defsym=LiLite150CoreIdle=0x1030e3324 \
     --defsym=LiLite150AudioPTS=0x1030e300d \
     --defsym=LiLite150GetProperty=0x102810f60 \
@@ -24,6 +28,8 @@ aarch64-linux-gnu-ld -e _LiLite150DetailRow -Ttext=0x103310100 \
     --defsym=_LiLite150StateGet=0x1029694a4 \
     --defsym=_LiLite150ViewerGOT=0x1034ccd28 \
     "$tmp/detail.o" "$tmp/resume.o" -o "$tmp/detail.elf"
-aarch64-linux-gnu-objcopy -O binary --only-section=.text --only-section=.lilite_resume "$tmp/detail.elf" "$tmp/detail.bin"
+aarch64-linux-gnu-objcopy -O binary --only-section=.text --only-section=.lilite_resume \
+    --only-section=.lilite_clock --only-section=.lilite_reset --only-section=.lilite_retry \
+    "$tmp/detail.elf" "$tmp/detail.bin"
 mkdir -p -- "$(dirname -- "$output")"
 mv -fT -- "$tmp/detail.bin" "$output"

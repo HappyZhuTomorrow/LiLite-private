@@ -18,11 +18,20 @@ REVISION = "03"
 APP = "Payload/PiliNative.app"
 FRAMEWORK = "LiLiteViewers"
 FRAMEWORK_PATH = f"{APP}/Frameworks/{FRAMEWORK}.framework"
-ADAPTERS_SHA256 = "c7075e66db56a2200cd28556599ae415604a95f9a403dc6cb2d73d295697c677"
+ADAPTERS_SHA256 = "7c77a3717b271d3c2cd642f970d289051c1ac62a2afbd15b2f9450b38de166b1"
 AUDIO_RESUME = (
+    # Append a zero-initialized, per-player flag to this build's MPContext.
+    # The existing talloc parent, allocation name and all public offsets stay intact.
+    (0x282CCD0, "01a08052", "01a18052"),  # sizeof(MPContext) + 8
+    (0x282CCD4, "4e620194", "7f620194"),  # ta_zalloc_size(NULL, expanded_size)
     # Supply the first rebind's seek target on the original mpv serial queue.
     # The worker retains the original target in d11 for its recovery path.
     (0xFBDA3C, "601dab4e", "d5498d94"),  # bl LiLite150AudioResume
+    # First video frame is ready. Align its successor against continuous audio.
+    (0x2831C38, "48008052", "92792b94"),  # bl LiLite150ResumeClock
+    # A user seek, a file change or two failed video rebinds ends this handoff.
+    (0x2830720, "7f620a39", "287f2b94"),  # bl LiLite150ResetResume
+    (0xFBDA88, "75c06694", "564a8d94"),  # bl LiLite150FinishResumeRetry
 )
 
 # The About panel shows the mainline release followed by our private revision.

@@ -68,6 +68,7 @@ jobs:
           "$RUNNER_TEMP/mpv-tests/bin/pip" -q install unicorn==2.1.4
           "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_foreground_audio.py "$RUNNER_TEMP/official.ipa" --original
           "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_foreground_audio.py "dist/LiLite-$PRIVATE_VERSION-unsigned.ipa"
+          "$RUNNER_TEMP/mpv-tests/bin/python" Tools/ViewerCount150/test_resume_clock.py "dist/LiLite-$PRIVATE_VERSION-unsigned.ipa"
       - name: Validate imports and trial-sign a separate copy
         run: |
           mkdir "$RUNNER_TEMP/signing-test"

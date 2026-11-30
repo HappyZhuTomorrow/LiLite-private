@@ -19,6 +19,7 @@ HEAP = 0x50000000
 PLAYER, PICTURE, CORE, METADATA = (HEAP + n for n in (0x1000, 0x2000, 0x3000, 0x4000))
 SWIFT_STRING, WEAK, STACK, RETURN = (HEAP + n for n in (0x5000, 0x7000, 0xA000, 0xC000))
 HANDLE = HEAP + 0xD000
+CONTEXT = HEAP + 0x10000
 X = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(31)]
 D = [getattr(arm, f"UC_ARM64_REG_D{i}") for i in range(32)]
 
@@ -49,7 +50,7 @@ class Playback:
     pip: bool = False
     core_idle: bool | None = False
     audio_pts: float | None = START_PTS
-    first_auto_error: bool = False
+    auto_failures: int = 0
 
 
 class Trace:
@@ -58,13 +59,14 @@ class Trace:
         # Include zero-fill past the file for dynamically resolved global offsets.
         self.vm.mem_map(BASE, max(0x3900000, (len(image) + 4095) & ~4095))
         self.vm.mem_write(BASE, image)
-        self.vm.mem_map(HEAP, 0x10000)
+        self.vm.mem_map(HEAP, 0x20000)
         for address, offset in IVARS.items():
             self.write64(address, offset)
         # A minimal snapshot field-offset table (speed, paused, buffering, loaded, ended).
         for member, offset in [(0x20, 0x10), (0x24, 0x20), (0x28, 0x21), (0x40, 0x22), (0x44, 0x23)]:
             self.vm.mem_write(METADATA + member, struct.pack("<i", offset))
         self.write64(CORE + 0x18, HANDLE)
+        self.write64(HANDLE + 0x48, CONTEXT)
         self.write64(0x1034C2AE8, HEAP)  # resolved stack-guard pointer
         self.vm.mem_write(SWIFT_STRING + 0x20, b"videotoolbox\0")
         self.events = []
@@ -92,8 +94,11 @@ class Trace:
     def runtime_call(self, vm, address, size, _):
         read, write = vm.reg_read, vm.reg_write
         if address in (0x10296D890, 0x10296CEB8, 0x102980AC0, 0x10296CFA8,
-                       0x10296CF24, 0x10296DC98, 0x10296DC08, 0x10296DC5C):
+                       0x10296CF24, 0x10296DC98, 0x10296DC08):
             pass  # Swift access/retains/releases and ProcessInfo singleton
+        elif address == 0x10296DC5C:  # release_x19 at the end of the original retry
+            assert read(X[19]) == SWIFT_STRING
+            self.retry_releases += 1
         elif address == 0x10296E04C:
             write(X[0], CORE)  # weak load of MPVCore
         elif address == 0x100FC2E94:
@@ -103,7 +108,7 @@ class Trace:
         elif address == 0x102969CC0:
             write(X[0], SWIFT_STRING)
         elif address == 0x102810F60:
-            assert read(X[0]) == HANDLE
+            assert read(X[0]) == self.handle
             prop = self.string(read(X[1]))
             self.queries.append(prop)
             if prop == "core-idle":
@@ -119,9 +124,9 @@ class Trace:
                 write(register, 0xDEADBEEF)
             write(X[0], 0 if value is not None else 0xFFFFFFF6)
         elif address == 0x102810F38:
-            assert read(X[0]) == HANDLE
+            assert read(X[0]) == self.handle
             event = ("set", self.string(read(X[1])), self.string(read(X[2])))
-            fail = self.case.first_auto_error and event == ("set", "vid", "auto") and event not in self.events
+            fail = event == ("set", "vid", "auto") and self.events.count(event) < self.case.auto_failures
             self.events.append(event)
             write(X[0], 0xFFFFFFF6 if fail else 0)
         elif address == 0x10296D548:  # snprintf of the target timestamp
@@ -130,7 +135,7 @@ class Trace:
             vm.mem_write(read(X[0]), result + b"\0")
             write(X[0], len(result))
         elif address == 0x1028108F0:
-            assert read(X[0]) == HANDLE
+            assert read(X[0]) == self.handle
             argv = read(X[1])
             self.events.append(tuple(self.string(self.read64(argv + 8*i)) for i in range(3)))
             assert self.read64(argv + 24) == 0
@@ -139,10 +144,13 @@ class Trace:
             return
         write(arm.UC_ARM64_REG_PC, read(X[30]))
 
-    def restore(self, case):
+    def restore(self, case, handle=HANDLE):
         self.events.clear()
+        self.retry_releases = 0
         self.queries = []
         self.case = case
+        self.handle = handle
+        self.write64(CORE + 0x18, handle)
         vm = self.vm
         vm.reg_write(arm.UC_ARM64_REG_SP, STACK - 0x200)
         vm.reg_write(X[29], STACK)
@@ -217,6 +225,7 @@ if __name__ == "__main__":
         ("ended", Playback(ended=True), True, True, []),
         ("unloaded item", Playback(loaded=False), False, False, []),
         ("picture-in-picture", Playback(was_kept=True, pip=True), False, False, []),
+        ("PiP started during transition", Playback(pip=True), False, False, []),
         ("stopped PiP", Playback(was_kept=True), False, False, []),
         ("listen-only", Playback(listen=True), False, False, []),
         ("engine became idle", Playback(core_idle=True), True, True, ["core-idle"]),
@@ -226,20 +235,22 @@ if __name__ == "__main__":
         ("invalid infinite clock", Playback(audio_pts=float("inf")), True, True, both),
         ("invalid negative infinite clock", Playback(audio_pts=-float("inf")), True, True, both),
         ("invalid NaN clock", Playback(audio_pts=float("nan")), True, True, both),
-        ("retry video selection", Playback(first_auto_error=True), False, False, both),
+        ("retry video selection", Playback(auto_failures=1), False, False, both),
+        ("video retry also failed", Playback(auto_failures=2), False, False, both),
     ]
     for name, case, before, after, queries in cases:
         events, rate = trace.restore(case)
         wanted = [("set", "hwdec", "videotoolbox"), ("set", "vid", "no")]
         if not case.listen:
             wanted.append(("set", "vid", "auto"))
-        if case.first_auto_error:
+        if case.auto_failures:
             wanted += wanted.copy()
         expect_seek = before if args.original else after
         if expect_seek:
             target = START_PTS + (RETURN_TIME - HOST_TIME) * rate
             wanted.append(("seek", f"{target:.6f}", "absolute+exact"))
         assert events == wanted, (name, events, wanted)
+        assert trace.retry_releases == int(case.auto_failures > 0), name
         assert trace.queries == ([] if args.original else queries), (name, trace.queries)
     trace.check_user_seek()
     print(f"{len(cases)} foreground audio scenarios and explicit user seek passed")
