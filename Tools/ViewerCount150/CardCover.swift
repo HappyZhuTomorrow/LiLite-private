@@ -153,6 +153,28 @@ private final class ClosingCardCover: UIView {
         return (frame, radius * frame.width / max(1, local.width))
     }
 
+    // The shared stage is a direct child of ground. Its model mask already contains the
+    // final rectangle in page-local coordinates, but an explicit CA spring owns the page
+    // transform. Apply that spring's real endpoint about the layer's anchor to read the
+    // destination without waiting for the presentation to reach it.
+    private func springLanding(of stage: CALayer) -> (frame: CGRect, radius: CGFloat)? {
+        guard let mask = stage.mask, mask.frame.usableCoverRect else { return nil }
+        for key in (stage.animationKeys() ?? []).reversed() {
+            guard let spring = stage.animation(forKey: key) as? CABasicAnimation,
+                  spring.keyPath == "transform", let end = spring.toValue as? NSValue,
+                  String(cString: end.objCType).hasPrefix("{CATransform3D=") else { continue }
+            let transform = end.caTransform3DValue
+            guard CATransform3DIsAffine(transform) else { continue }
+            let anchorX = stage.bounds.minX + stage.anchorPoint.x * stage.bounds.width
+            let anchorY = stage.bounds.minY + stage.anchorPoint.y * stage.bounds.height
+            let frame = mask.frame.offsetBy(dx: -anchorX, dy: -anchorY)
+                .applying(CATransform3DGetAffineTransform(transform))
+                .offsetBy(dx: stage.position.x, dy: stage.position.y)
+            return (frame, mask.cornerRadius * frame.width / mask.frame.width)
+        }
+        return nil
+    }
+
     // Put an opaque copy at the destination, underneath the fading player but above its shadow.
     // Only the intersection with the travelling clip is visible. The original cover remains
     // attached to the video and UIKit blends the two as the travelling stage loses opacity.
@@ -165,12 +187,15 @@ private final class ClosingCardCover: UIView {
         }
         let card = underLayer.convert(cardInList, to: groundLayer)
         let cover = underLayer.convert(coverInList, to: groundLayer)
-        let landing = clip(in: ground.layer, stage: stage.layer, page: page.layer)
+        var landing = clip(in: ground.layer, stage: stage.layer, page: page.layer)
         let target = under.layer.convert(cardInList, to: ground.layer)
         // When page is its own stage the host can animate its transform with an explicit
         // CA animation. The mask's model frame is then expressed in the *ending* page's
         // coordinates even though the page's model transform still describes the start.
         // Accept the actual on-screen landing as well. A receding, off-target page fails both.
+        if stage === page, !landing.frame.coversSameCard(as: target), let end = springLanding(of: stage.layer) {
+            landing = end
+        }
         let modelMatches = landing.frame.coversSameCard(as: target)
         guard modelMatches || clipFrame.coversSameCard(as: card),
               clipFrame.intersects(cover), let image = picture.image else {
