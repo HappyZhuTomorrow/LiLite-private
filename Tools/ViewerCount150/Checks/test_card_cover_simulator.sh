@@ -2,6 +2,12 @@
 set -euo pipefail
 
 checks=$(cd -- "$(dirname -- "$0")" && pwd)
+mode=${1:-}
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != "--baseline" ) ]]; then
+    echo "Usage: $0 [--baseline]" >&2
+    exit 2
+fi
+renderer=${CARD_COVER_RENDERER:-$checks/../CardCover.swift}
 temp=$(mktemp -d)
 device=
 cleanup() {
@@ -44,7 +50,7 @@ app="$temp/CardCoverTest.app"
 mkdir -p "$app"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
-    -parse-as-library -module-name CardCoverTest "$checks/../CardCover.swift" "$checks/CardCoverSceneTests.swift" \
+    -parse-as-library -module-name CardCoverTest "$renderer" "$checks/CardCoverSceneTests.swift" \
     -o "$app/CardCoverTest"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -74,7 +80,11 @@ for ((i=0; i<90; i++)); do
     if [[ -f "$result" ]]; then
         cat "$result"
         echo
-        grep -q '^PASS:' "$result"
+        if [[ "$mode" == "--baseline" ]]; then
+            grep -q '^FAIL: HANDOFF_LUMINANCE_DIP ' "$result"
+        else
+            grep -q '^PASS:' "$result"
+        fi
         exit
     fi
     sleep 1

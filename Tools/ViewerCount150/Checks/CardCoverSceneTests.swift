@@ -1,5 +1,28 @@
 import UIKit
 
+@MainActor
+private final class NextDisplayFrame: NSObject {
+    private let continuation: CheckedContinuation<Void, Never>
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    @objc func fire(_ link: CADisplayLink) {
+        link.invalidate()
+        continuation.resume()
+    }
+
+    static func wait() async {
+        await withCheckedContinuation { continuation in
+            let target = NextDisplayFrame(continuation)
+            let link = CADisplayLink(target: target, selector: #selector(NextDisplayFrame.fire(_:)))
+            link.preferredFramesPerSecond = 60
+            link.add(to: .main, forMode: .common)
+        }
+    }
+}
+
 // A real window is needed to exercise list snapshots, presentation layers and display links.
 @main
 @MainActor
@@ -15,6 +38,8 @@ final class CardCoverTestApp: UIResponder, UIApplicationDelegate {
 @MainActor
 final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var lowestTargetRatio = 1.0
+    private var lowestNeighborRatio = 1.0
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -28,10 +53,14 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             do {
                 for sharedStage in [false, true] {
                     for fromMarker in [false, true] {
-                        try await exercise(in: controller.view, sharedStage: sharedStage, fromMarker: fromMarker)
+                        for ending in [Ending.commit(extraFrames: 0), .commit(extraFrames: 2), .cancel] {
+                            try await exercise(in: controller.view, sharedStage: sharedStage,
+                                               fromMarker: fromMarker, ending: ending)
+                        }
                     }
                 }
-                result = "PASS: mixed moving video, exact landing, cancellation and cleanup in both UIKit layouts"
+                result = String(format: "PASS: minimum target/reference %.3f; minimum neighbor/reference %.3f. Stage fade, removal, live badge and cancellation passed",
+                                lowestTargetRatio, lowestNeighborRatio)
             } catch { result = "FAIL: \(error)" }
             try! result.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("card-cover-result"),
                               atomically: true, encoding: .utf8)
@@ -39,20 +68,22 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
     }
 
     private struct Failure: Error, CustomStringConvertible { let description: String }
+    private enum Ending { case commit(extraFrames: Int), cancel }
 
-    private func pixel(in view: UIView, at point: CGPoint) -> [UInt8] {
+    private func pixel(in view: UIView, at point: CGPoint, presented: Bool = false) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 4)
         bytes.withUnsafeMutableBytes { data in
             let ctx = CGContext(data: data.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
                                 bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
             ctx.translateBy(x: -point.x, y: -point.y)
-            view.layer.render(in: ctx)
+            let layer = presented ? (view.layer.presentation() ?? view.layer) : view.layer
+            layer.render(in: ctx)
         }
         return bytes
     }
 
-    private func exercise(in root: UIView, sharedStage: Bool, fromMarker: Bool) async throws {
+    private func exercise(in root: UIView, sharedStage: Bool, fromMarker: Bool, ending: Ending) async throws {
         let full = CGRect(x: 0, y: 0, width: 280, height: 400)
         var cover = CGRect(x: 70, y: 125, width: 140, height: 80)
         var hero = CGRect(x: 0, y: 75, width: 280, height: 180)
@@ -64,11 +95,17 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         defer { ground.removeFromSuperview() }
         ground.addSubview(under)
         under.backgroundColor = .green
+        let cellBackground = UIView(frame: cover)
+        cellBackground.backgroundColor = .black
+        under.addSubview(cellBackground)
         fixture.backgroundColor = .blue
         under.addSubview(fixture)
+        let badge = UIView(frame: CGRect(x: 8, y: 58, width: 24, height: 14))
+        badge.backgroundColor = .white
         let stripe = UIView(frame: CGRect(x: 100, y: 0, width: 40, height: 80))
         stripe.backgroundColor = .yellow
         fixture.addSubview(stripe)
+        fixture.addSubview(badge)
         let marker = UIView(frame: cover)
         under.addSubview(marker)
         ground.addSubview(dim)
@@ -78,7 +115,9 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         let clip = UIView(frame: full)
         clip.backgroundColor = .black
         stage.mask = clip
+        badge.isHidden = true
         let image = UIGraphicsImageRenderer(size: cover.size).image { fixture.layer.render(in: $0.cgContext) }
+        badge.isHidden = false
         func pointer<T: AnyObject>(_ object: T) -> UnsafeRawPointer {
             UnsafeRawPointer(Unmanaged.passUnretained(object).toOpaque())
         }
@@ -113,6 +152,23 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         try await settle()
         let cancelled = pixel(in: ground, at: center)
         guard cancelled[0] > 240, cancelled[2] < 12 else { throw Failure(description: "Cover stuck after reversal") }
+        if case .cancel = ending {
+            page.transform = .identity
+            page.frame = full
+            stage.mask = nil
+            if !sharedStage {
+                ground.addSubview(page)
+                stage.removeFromSuperview()
+            }
+            dim.removeFromSuperview()
+            under.removeFromSuperview()
+            for _ in 0..<3 { await NextDisplayFrame.wait() }
+            let video = pixel(in: ground, at: center)
+            guard page.subviews.isEmpty, video[0] > 240, video[2] < 12 else {
+                throw Failure(description: "Canceled pop retained cover or altered video")
+            }
+            return
+        }
         pose(1)
         try await settle()
         for x in [cover.minX + 4, cover.midX, cover.maxX - 4] {
@@ -122,8 +178,87 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                 throw Failure(description: "Card and moving image do not match at landing: \(actual) / \(expected)")
             }
         }
+        guard case .commit(let extraFrames) = ending else { return }
+        let neighbor = CGPoint(x: 30, y: center.y)
+        let reference = pixel(in: ground, at: center, presented: true)
+        let neighborReference = pixel(in: ground, at: neighbor, presented: true)
+        guard reference[2] > 240, neighborReference[1] > 220 else {
+            throw Failure(description: "Invalid handoff fixture")
+        }
+        var lowest = 1.0, neighborLowest = 1.0
+        var lowestStep = ""
+        func sample(_ step: String) throws {
+            let actual = pixel(in: ground, at: center, presented: true)
+            let beside = pixel(in: ground, at: neighbor, presented: true)
+            guard abs(Int(beside[1]) - Int(neighborReference[1])) < 10 else {
+                throw Failure(description: "Neighbor dimmed at " + step)
+            }
+            let ratio = Double(actual[2]) / Double(reference[2])
+            if ratio < lowest {
+                lowest = ratio
+                lowestStep = step
+            }
+            neighborLowest = min(neighborLowest, Double(beside[1]) / Double(neighborReference[1]))
+        }
+        func checkLuminance() throws {
+            lowestTargetRatio = min(lowestTargetRatio, lowest)
+            lowestNeighborRatio = min(lowestNeighborRatio, neighborLowest)
+            guard lowest >= 0.82 else {
+                let measurement = String(format: "target/reference %.3f, neighbor/reference %.3f", lowest, neighborLowest)
+                throw Failure(description: "HANDOFF_LUMINANCE_DIP " + lowestStep + " " + measurement
+                              + " shared=\(sharedStage) marker=\(fromMarker) late=\(extraFrames)")
+            }
+        }
+
+        // The host sets the stage's *model* alpha straight to zero. It is the
+        // presentation layer that traverses the intermediate values during the fade.
+        fixture.alpha = 0.2
+        let fade = UIViewPropertyAnimator(duration: 0.17, curve: .linear) { stage.alpha = 0 }
+        var completed = false, intermediateFrames = 0
+        fade.addCompletion { _ in completed = true }
+        fade.startAnimation()
+        for i in 0..<90 {
+            await NextDisplayFrame.wait()
+            let stageOpacity = CGFloat(stage.layer.presentation()?.opacity ?? stage.layer.opacity)
+            if stageOpacity > 0.01, stageOpacity < 0.99, stage.alpha == 0 {
+                intermediateFrames += 1
+            }
+            if extraFrames == 0, stageOpacity < 0.32 {
+                fixture.alpha = 1 - 0.8 * stageOpacity / 0.32
+            }
+            try sample("fade-\(i)")
+            if completed { break }
+        }
+        guard completed, intermediateFrames >= 2 else {
+            throw Failure(description: "Stage fade did not provide intermediate presentation frames: \(intermediateFrames)")
+        }
+        stage.removeFromSuperview()
         dim.removeFromSuperview()
-        try await settle()
-        guard page.subviews.isEmpty else { throw Failure(description: "Cover outlived its transition") }
+        for i in 0..<extraFrames {
+            fixture.alpha = i == 0 ? 0.35 : 0.7
+            await NextDisplayFrame.wait()
+            try sample("removed-\(i)")
+        }
+        fixture.alpha = 1
+        await NextDisplayFrame.wait()
+        try sample("restored")
+        try checkLuminance()
+
+        // A bridge can match the original artwork even if it leaked over the real cell.
+        // Change a live badge and require both the new pixels and the original hierarchy.
+        badge.backgroundColor = .magenta
+        let badgePoint = CGPoint(x: cover.minX + badge.frame.midX, y: cover.minY + badge.frame.midY)
+        for _ in 0..<40 {
+            await NextDisplayFrame.wait()
+            try sample("release")
+            let live = pixel(in: ground, at: badgePoint)
+            if live[0] > 240, live[1] < 12, live[2] > 240, page.subviews.isEmpty,
+               ground.subviews.elementsEqual([under], by: { $0 === $1 }),
+               under.subviews.elementsEqual([cellBackground, fixture, marker], by: { $0 === $1 }) {
+                try checkLuminance()
+                return
+            }
+        }
+        throw Failure(description: "Live badge or original hierarchy did not return after handoff")
     }
 }
