@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from patch_mpv_now_playing_1_0_50 import EXECUTABLE, INSTRUCTIONS, OFFICIAL_IPA_SHA256
 
 
-REVISION = "04"
+REVISION = "05"
 APP = "Payload/PiliNative.app"
 FRAMEWORK = "LiLiteViewers"
 FRAMEWORK_PATH = f"{APP}/Frameworks/{FRAMEWORK}.framework"

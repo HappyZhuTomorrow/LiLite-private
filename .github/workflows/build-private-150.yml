@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRIVATE_VERSION: 1.0.50.04
+  PRIVATE_VERSION: 1.0.50.05
 
 jobs:
   detail-row:
@@ -99,9 +99,20 @@ jobs:
   card-transition:
     runs-on: xcode-27
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [candidate, baseline]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check the rendered card crossfade and canceled gesture in UIKit
+          fetch-depth: 0
+      - name: Reproduce the landing flash with the 1.0.50.04 renderer
+        if: matrix.renderer == 'baseline'
+        run: |
+          git show e62fc78a816c4c6d63b3c7fed10f759ee77c896b:Tools/ViewerCount150/CardCover.swift > "$RUNNER_TEMP/CardCover.swift"
+          CARD_COVER_RENDERER="$RUNNER_TEMP/CardCover.swift" bash Tools/ViewerCount150/Checks/test_card_cover_simulator.sh --baseline
+      - name: Check the moving cover and final handoff in UIKit
+        if: matrix.renderer == 'candidate'
         run: bash Tools/ViewerCount150/Checks/test_card_cover_simulator.sh

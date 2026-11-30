@@ -37,9 +37,41 @@ private extension CGRect {
 }
 
 @MainActor
+private final class CardCoverBacking: UIView {
+    private let card = UIView()
+    private let imageView: UIImageView
+
+    init(image: UIImage) {
+        imageView = UIImageView(image: image)
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        card.layer.cornerCurve = .continuous
+        imageView.clipsToBounds = true
+        imageView.contentMode = .scaleAspectFill
+        card.addSubview(imageView)
+        addSubview(card)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func place(clip: CGRect, radius: CGFloat, cardFrame: CGRect, cardRadius: CGFloat, cover: CGRect) {
+        frame = clip
+        layer.cornerRadius = radius
+        card.frame = cardFrame.offsetBy(dx: -clip.minX, dy: -clip.minY)
+        card.layer.cornerRadius = cardRadius
+        imageView.frame = cover.offsetBy(dx: -cardFrame.minX, dy: -cardFrame.minY)
+    }
+}
+
+@MainActor
 private final class ClosingCardCover: UIView {
     private weak var page: UIView?
     private weak var stage: UIView?
+    private weak var under: UIView?
     private weak var ground: UIView?
     private weak var dim: UIView?
     private weak var initialWindow: UIWindow?
@@ -47,18 +79,27 @@ private final class ClosingCardCover: UIView {
     private let openSize: CGSize
     private let coverSize: CGSize
     private let targetSize: CGSize
+    private let cardInList: CGRect
+    private let coverInList: CGRect
+    private let initialStageAlpha: CGFloat
+    private var backing: CardCoverBacking?
+    private var cardRadiusInList: CGFloat = 0
     private var link: CADisplayLink?
 
-    init(page: UIView, stage: UIView, ground: UIView, dim: UIView, hero: CGRect, open: CGSize,
-         target: CGSize, cover: CGSize, image: UIImage) {
+    init(page: UIView, stage: UIView, under: UIView, ground: UIView, dim: UIView, hero: CGRect,
+         open: CGSize, target: CGRect, cover: CGRect, image: UIImage) {
         self.page = page
         self.stage = stage
+        self.under = under
         self.ground = ground
         self.dim = dim
         self.initialWindow = ground.window
         self.openSize = open
-        self.targetSize = target
-        self.coverSize = cover
+        self.targetSize = target.size
+        self.coverSize = cover.size
+        self.cardInList = under.convert(target, from: ground)
+        self.coverInList = under.convert(cover, from: ground)
+        self.initialStageAlpha = stage.alpha
         self.picture = UIImageView(image: image)
         super.init(frame: hero)
         isUserInteractionEnabled = false
@@ -68,7 +109,7 @@ private final class ClosingCardCover: UIView {
         alpha = 0
         picture.clipsToBounds = true
         picture.contentMode = .scaleAspectFill
-        picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: cover, alpha: 0)
+        picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: cover.size, alpha: 0)
         addSubview(picture)
     }
 
@@ -85,35 +126,107 @@ private final class ClosingCardCover: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if link != nil, window == nil || window !== initialWindow { finish() }
+        // On a completed pop the host removes the player before it reveals the list.
+        if link != nil, backing == nil, window == nil || window !== initialWindow { finish() }
     }
 
     private func finish() {
         link?.invalidate()
         link = nil
+        backing?.removeFromSuperview()
+        backing = nil
         if superview != nil { removeFromSuperview() }
     }
 
+    private func clip(in ground: CALayer, stage: CALayer, page: CALayer) -> (frame: CGRect, radius: CGFloat) {
+        let source = stage.mask == nil ? page : stage
+        let local = source.mask?.frame ?? source.bounds
+        let frame = source.convert(local, to: ground)
+        let radius = source.mask?.cornerRadius ?? source.cornerRadius
+        return (frame, radius * frame.width / max(1, local.width))
+    }
+
+    // Put an opaque copy at the destination, underneath the fading player but above its shadow.
+    // Only the intersection with the travelling clip is visible. The original cover remains
+    // attached to the video and UIKit blends the two as the travelling stage loses opacity.
+    private func supportLanding(stage: UIView, page: UIView, under: UIView, ground: UIView,
+                                underLayer: CALayer, groundLayer: CALayer, clipFrame: CGRect, radius: CGFloat) {
+        guard stage.alpha < initialStageAlpha - 0.001 else {
+            backing?.removeFromSuperview()
+            backing = nil
+            return
+        }
+        let card = underLayer.convert(cardInList, to: groundLayer)
+        let cover = underLayer.convert(coverInList, to: groundLayer)
+        let landing = clip(in: ground.layer, stage: stage.layer, page: page.layer)
+        let target = under.layer.convert(cardInList, to: ground.layer)
+        let match = target.intersection(landing.frame)
+        // A recycled or scrolled-away source uses the host's smaller-page fallback instead.
+        guard match.usableCoverRect,
+              match.width * match.height >= 0.75 * max(target.width * target.height,
+                                                        landing.frame.width * landing.frame.height),
+              clipFrame.intersects(cover), let image = picture.image else {
+            backing?.removeFromSuperview()
+            backing = nil
+            return
+        }
+        let sheet = backing ?? CardCoverBacking(image: image)
+        if backing == nil {
+            backing = sheet
+            ground.insertSubview(sheet, belowSubview: stage)
+        }
+        cardRadiusInList = landing.radius * cardInList.width / max(1, target.width)
+        let cardRadius = cardRadiusInList * card.width / max(1, cardInList.width)
+        sheet.place(clip: clipFrame, radius: radius, cardFrame: card, cardRadius: cardRadius, cover: cover)
+    }
+
+    private func handToList() {
+        guard let sheet = backing, let under, let initialWindow, under.window === initialWindow else {
+            finish()
+            return
+        }
+        backing = nil
+        // Keep the last frame in the returning list's own coordinates across the host's
+        // teardown transaction. Reveal its live thumbnail and badges without a luminance cut.
+        UIView.performWithoutAnimation {
+            under.addSubview(sheet)
+            sheet.place(clip: cardInList, radius: cardRadiusInList, cardFrame: cardInList,
+                        cardRadius: cardRadiusInList, cover: coverInList)
+        }
+        finish()
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
+            sheet.alpha = 0
+        } completion: { _ in sheet.removeFromSuperview() }
+    }
+
     @objc private func tick() {
-        guard let page, let stage, let ground, dim?.superview === ground,
-              stage.superview === ground, page === stage || page.isDescendant(of: stage),
-              let initialWindow, window === initialWindow else { finish(); return }
+        guard let under, let initialWindow, under.window === initialWindow else { finish(); return }
+        guard let ground, dim?.superview === ground else { handToList(); return }
+        guard let page, let stage, stage.superview === ground, page === stage || page.isDescendant(of: stage)
+        else { if backing == nil { finish() }; return }
 
         // In one host layout the page is its own stage. Its mask then lives in the
         // transformed page's local coordinates. During a drag there may be no mask yet.
-        let source = stage.layer.mask != nil ? stage : page
-        let current: CGRect
-        if let presented = source.layer.presentation(), let parent = ground.layer.presentation() {
-            current = presented.convert(presented.mask?.frame ?? presented.bounds, to: parent)
+        let groundLayer: CALayer, pageLayer: CALayer, stageLayer: CALayer, underLayer: CALayer
+        if let g = ground.layer.presentation(), let p = page.layer.presentation(),
+           let s = stage.layer.presentation(), let u = under.layer.presentation() {
+            (groundLayer, pageLayer, stageLayer, underLayer) = (g, p, s, u)
         } else {
-            current = source.layer.convert(source.layer.mask?.frame ?? source.bounds, to: ground.layer)
+            // A newly mounted subtree may not have a presentation yet. Conversions must
+            // stay within a single tree even for that first frame.
+            (groundLayer, pageLayer, stageLayer, underLayer) = (ground.layer, page.layer, stage.layer, under.layer)
         }
+        let visible = clip(in: groundLayer, stage: stageLayer, page: pageLayer)
+        let current = visible.frame
         guard current.usableCoverRect else { return }
         let amount = CardCoverBlend.opacity(open: openSize, current: current.size, target: targetSize)
-        guard alpha != amount else { return }
         UIView.performWithoutAnimation {
-            alpha = amount
-            picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: coverSize, alpha: amount)
+            if alpha != amount {
+                alpha = amount
+                picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: coverSize, alpha: amount)
+            }
+            supportLanding(stage: stage, page: page, under: under, ground: ground, underLayer: underLayer,
+                           groundLayer: groundLayer, clipFrame: current, radius: visible.radius)
         }
     }
 }
@@ -162,7 +275,7 @@ public func beginCardCover(_ pagePointer: UnsafeRawPointer, _ underPointer: Unsa
     let marker = markerPointer.map { Unmanaged<UIView>.fromOpaque($0).takeUnretainedValue() }
     guard let coverImage = image ?? snapshotCover(under: under, marker: marker, in: ground, cover: cover),
           coverImage.size.width > 0, coverImage.size.height > 0 else { return }
-    ClosingCardCover(page: page, stage: stage, ground: ground, dim: dim, hero: hero, open: open.size,
-                     target: target.size, cover: cover.size, image: coverImage).start()
+    ClosingCardCover(page: page, stage: stage, under: under, ground: ground, dim: dim, hero: hero, open: open.size,
+                     target: target, cover: cover, image: coverImage).start()
 }
 #endif
