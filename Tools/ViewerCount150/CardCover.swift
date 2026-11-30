@@ -34,6 +34,12 @@ private extension CGRect {
     var usableCoverRect: Bool {
         origin.x.isFinite && origin.y.isFinite && width.isFinite && height.isFinite && width > 1 && height > 1
     }
+
+    func coversSameCard(as other: CGRect) -> Bool {
+        let overlap = intersection(other)
+        guard overlap.usableCoverRect else { return false }
+        return overlap.width * overlap.height >= 0.75 * max(width * height, other.width * other.height)
+    }
 }
 
 @MainActor
@@ -160,11 +166,12 @@ private final class ClosingCardCover: UIView {
         let cover = underLayer.convert(coverInList, to: groundLayer)
         let landing = clip(in: ground.layer, stage: stage.layer, page: page.layer)
         let target = under.layer.convert(cardInList, to: ground.layer)
-        let match = target.intersection(landing.frame)
-        // A recycled or scrolled-away source uses the host's smaller-page fallback instead.
-        guard match.usableCoverRect,
-              match.width * match.height >= 0.75 * max(target.width * target.height,
-                                                        landing.frame.width * landing.frame.height),
+        // When page is its own stage the host can animate its transform with an explicit
+        // CA animation. The mask's model frame is then expressed in the *ending* page's
+        // coordinates even though the page's model transform still describes the start.
+        // Accept the actual on-screen landing as well. A receding, off-target page fails both.
+        let modelMatches = landing.frame.coversSameCard(as: target)
+        guard modelMatches || clipFrame.coversSameCard(as: card),
               clipFrame.intersects(cover), let image = picture.image else {
             backing?.removeFromSuperview()
             backing = nil
@@ -175,7 +182,9 @@ private final class ClosingCardCover: UIView {
             backing = sheet
             ground.insertSubview(sheet, belowSubview: stage)
         }
-        cardRadiusInList = landing.radius * cardInList.width / max(1, target.width)
+        cardRadiusInList = modelMatches
+            ? landing.radius * cardInList.width / max(1, target.width)
+            : radius * cardInList.width / max(1, card.width)
         let cardRadius = cardRadiusInList * card.width / max(1, cardInList.width)
         sheet.place(clip: clipFrame, radius: radius, cardFrame: card, cardRadius: cardRadius, cover: cover)
     }
