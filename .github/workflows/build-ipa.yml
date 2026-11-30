@@ -1,0 +1,39 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: Check out LiLite
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare media build tools
+        shell: bash
+        run: |
+          if ! command -v pkg-config >/dev/null; then
+            brew install pkgconf
+          fi
+          python3 -m venv "$RUNNER_TEMP/lilite-tools"
+          "$RUNNER_TEMP/lilite-tools/bin/python" -m pip install meson ninja jinja2
+          echo "$RUNNER_TEMP/lilite-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Build personal-team IPA
+        run: bash build.sh --release-personal
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LiLite-personal-unsigned
+          path: dist/PiliNative-personal-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
