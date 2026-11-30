@@ -16,15 +16,23 @@ trap cleanup EXIT
 # Reuse an installed iPhone model/runtime pair, in a disposable simulator.
 xcrun simctl list -j devices available > "$temp/devices.json"
 pair=$(python3 - "$temp/devices.json" <<'PY'
-import json, sys
+import json, re, sys
 with open(sys.argv[1]) as handle:
     inventory = json.load(handle)["devices"]
-pairs = [(tuple(map(int, runtime.split(".iOS-")[1].split("-"))), runtime, d["deviceTypeIdentifier"])
-         for runtime, devices in inventory.items() if ".iOS-" in runtime for d in devices
-         if d.get("isAvailable") and d.get("deviceTypeIdentifier", "").split(".")[-1].startswith("iPhone")]
+pairs = []
+for runtime, devices in inventory.items():
+    version = re.search(r"\.iOS-(\d+(?:-\d+)*)", runtime)
+    if not version:
+        continue
+    for device in devices:
+        model = device.get("deviceTypeIdentifier", "")
+        name = model.rsplit(".", 1)[-1]
+        if device.get("isAvailable") and name.startswith("iPhone"):
+            ordinary = re.fullmatch(r"iPhone-\d+(?:-Pro(?:-Max)?)?", name) is not None
+            pairs.append((ordinary, tuple(map(int, version[1].split("-"))), name.endswith("-Pro"), runtime, model))
 if not pairs:
     sys.exit("No installed iPhone simulator and runtime")
-_, runtime, model = max(pairs)
+*_, runtime, model = max(pairs)
 print(model, runtime)
 PY
 )
