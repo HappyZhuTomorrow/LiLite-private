@@ -40,6 +40,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var lowestTargetRatio = 1.0
     private var lowestNeighborRatio = 1.0
+    private var formerProbeReport: String?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -65,7 +66,10 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                 }
                 result = String(format: "PASS: minimum target/reference %.3f; minimum neighbor/reference %.3f. Stage fade, removal, live badge and cancellation passed",
                                 lowestTargetRatio, lowestNeighborRatio)
-            } catch { result = "FAIL: \(error)" }
+                    + (formerProbeReport.map { "\nFormer probe: " + $0 } ?? "")
+            } catch {
+                result = "FAIL: \(error)" + (formerProbeReport.map { "\nFormer probe: " + $0 } ?? "")
+            }
             try! result.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("card-cover-result"),
                               atomically: true, encoding: .utf8)
         }
@@ -92,13 +96,21 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         var cover = CGRect(x: 70, y: 125, width: 140, height: 80)
         var hero = CGRect(x: 0, y: 75, width: 280, height: 180)
         var card = CGRect(x: 70, y: 125, width: 140, height: 120)
-        let ground = UIView(frame: full), under = UIView(frame: full), dim = UIView(frame: full)
+        // Keep a neighboring list cell in its own gutter. None of the host's
+        // page poses, including the untransformed shared stage, can cover it.
+        let gutter: CGFloat = 36
+        let canvas = UIView(frame: CGRect(x: 0, y: 0, width: full.width + gutter, height: full.height))
+        let ground = UIView(frame: full.offsetBy(dx: gutter, dy: 0)), under = UIView(frame: full), dim = UIView(frame: full)
         let page = UIView(frame: full), stage = sharedStage ? page : UIView(frame: full)
         let fixture = UIView(frame: cover)
-        root.addSubview(ground)
-        defer { ground.removeFromSuperview() }
+        root.addSubview(canvas)
+        canvas.addSubview(ground)
+        defer { canvas.removeFromSuperview() }
         ground.addSubview(under)
         under.backgroundColor = .green
+        let neighborCell = UIView(frame: CGRect(x: -32, y: cover.midY - 20, width: 24, height: 40))
+        neighborCell.backgroundColor = .green
+        under.addSubview(neighborCell)
         let cellBackground = UIView(frame: cover)
         cellBackground.backgroundColor = .black
         under.addSubview(cellBackground)
@@ -204,7 +216,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             dim.removeFromSuperview()
             stage.removeFromSuperview()
             for _ in 0..<3 { await NextDisplayFrame.wait() }
-            guard under.subviews.elementsEqual([cellBackground, replacement], by: { $0 === $1 }) else {
+            guard under.subviews.elementsEqual([neighborCell, cellBackground, replacement], by: { $0 === $1 }) else {
                 throw Failure(description: "Reused cell retained a cover after the fallback")
             }
             return
@@ -219,24 +231,42 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             }
         }
         guard case .commit(let extraFrames) = ending else { return }
-        let neighbor = CGPoint(x: 30, y: center.y)
+        let neighbor = neighborCell.convert(CGPoint(x: neighborCell.bounds.midX, y: neighborCell.bounds.midY), to: canvas)
+        let formerProbe = CGPoint(x: 30, y: center.y)
         let reference = pixel(in: ground, at: center, presented: true)
-        let neighborReference = pixel(in: ground, at: neighbor, presented: true)
+        let neighborReference = pixel(in: canvas, at: neighbor, presented: true)
+        let formerReference = pixel(in: ground, at: formerProbe, presented: true)
+        let caseName = "shared=\(sharedStage) marker=\(fromMarker) late=\(extraFrames)"
         guard reference[2] > 240, neighborReference[1] > 220 else {
-            throw Failure(description: "Invalid handoff fixture")
+            throw Failure(description: "Invalid handoff fixture \(caseName) center=\(reference) neighbor=\(neighborReference) at \(neighbor)")
         }
         var lowest = 1.0, neighborLowest = 1.0
         var lowestStep = ""
+        func geometry() -> String {
+            guard stage.superview != nil, let g = ground.layer.presentation(), let s = stage.layer.presentation(),
+                  let p = page.layer.presentation() else { return "stage detached" }
+            let source = s.mask == nil ? p : s
+            let displayedClip = source.convert(source.mask?.frame ?? source.bounds, to: g)
+            return "stageOpacity=\(s.opacity) clip(in ground)=\(displayedClip) page(in ground)=\(p.convert(p.bounds, to: g))"
+        }
         func sample(_ step: String) throws {
             let actual = pixel(in: ground, at: center, presented: true)
-            let beside = pixel(in: ground, at: neighbor, presented: true)
+            let beside = pixel(in: canvas, at: neighbor, presented: true)
             guard abs(Int(beside[1]) - Int(neighborReference[1])) < 10 else {
-                throw Failure(description: "Neighbor dimmed at " + step)
+                throw Failure(description: "Neighbor dimmed \(step) \(caseName) canvasPoint=\(neighbor) "
+                    + "rgba=\(beside) reference=\(neighborReference) \(geometry())")
+            }
+            if formerProbeReport == nil {
+                let former = pixel(in: ground, at: formerProbe, presented: true)
+                if abs(Int(former[1]) - Int(formerReference[1])) >= 10 {
+                    formerProbeReport = "\(step) \(caseName) groundPoint=\(formerProbe) rgba=\(former) "
+                        + "reference=\(formerReference) \(geometry())"
+                }
             }
             let ratio = Double(actual[2]) / Double(reference[2])
             if ratio < lowest {
                 lowest = ratio
-                lowestStep = step
+                lowestStep = "\(step) rgba=\(actual) at \(center) \(geometry())"
             }
             neighborLowest = min(neighborLowest, Double(beside[1]) / Double(neighborReference[1]))
         }
@@ -246,7 +276,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             guard lowest >= 0.82 else {
                 let measurement = String(format: "target/reference %.3f, neighbor/reference %.3f", lowest, neighborLowest)
                 throw Failure(description: "HANDOFF_LUMINANCE_DIP " + lowestStep + " " + measurement
-                              + " shared=\(sharedStage) marker=\(fromMarker) late=\(extraFrames)")
+                              + " " + caseName)
             }
         }
 
@@ -342,7 +372,8 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                     if source[2] < 100 {
                         exposedEdgeFrames += 1
                         guard abs(Int(shown[2]) - Int(source[2])) < 22 else {
-                            throw Failure(description: "Cover escaped the moving clip: \(shown) vs \(source)")
+                            throw Failure(description: "Cover escaped the moving clip \(caseName) at \(edge): "
+                                + "\(shown) vs \(source) \(geometry())")
                         }
                     }
                 }
@@ -381,7 +412,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             let live = pixel(in: ground, at: badgePoint)
             if live[0] > 240, live[1] < 12, live[2] > 240, page.subviews.isEmpty,
                ground.subviews.elementsEqual([under], by: { $0 === $1 }),
-               under.subviews.elementsEqual([cellBackground, fixture, marker], by: { $0 === $1 }) {
+               under.subviews.elementsEqual([neighborCell, cellBackground, fixture, marker], by: { $0 === $1 }) {
                 try checkLuminance()
                 return
             }
