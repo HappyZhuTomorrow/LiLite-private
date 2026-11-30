@@ -165,6 +165,7 @@ final class PlayerModel: ObservableObject {
     syncPiPBullets()
     VideoTransport.background(
       engine, temporary: preferences.temporary ? preferences.background : nil)
+    (engine as? MPVPlayer)?.usesNowPlayingAudio = preferences.background && preferences.controls
     systemMedia.setTemporary(
       preferences.temporary ? preferences.controls : nil, backgroundVideo: preferences.background)
   }

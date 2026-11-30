@@ -29,6 +29,13 @@ import UIKit
   private var picture: MPVPiPSession?
   private var preferredHardware = "videotoolbox"
   private var inactive = false
+  private var exclusiveAudio = false
+  var usesNowPlayingAudio = false {
+    didSet {
+      // The listening queue may own the audio session while this video is paused.
+      if rate > 0 { updateAudioExclusivity() }
+    }
+  }
   var backgroundOverride: Bool?
   var audioOnly = false { didSet { updateVideoTrack() } }
   var onUpdate: (() -> Void)?
@@ -163,7 +170,10 @@ import UIKit
     let seconds = (stored.isFinite ? max(0, min(3600, stored)) : 16) * Double(max(0.1, normalSpeed))
     let sync = PresentationMode.current
     let filters = AudioFilterChoice.current(volume)
+    // AudioUnit configures AVAudioSession again when it opens. Set the option before loadfile.
+    exclusiveAudio = autoplay && usesNowPlayingAudio
     let options = [
+      "audio-exclusive": exclusiveAudio ? "yes" : "no",
       "hwdec": inactive && preferredHardware != "no" ? "videotoolbox-copy" : preferredHardware,
       "sws-fast": "yes", "sws-scaler": "bilinear",
       "cache": "yes", "cache-secs": String(format: "%.3f", seconds),
@@ -207,6 +217,11 @@ import UIKit
     try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     try? AVAudioSession.sharedInstance().setActive(true)
   }
+  private func updateAudioExclusivity() {
+    guard exclusiveAudio != usesNowPlayingAudio else { return }
+    exclusiveAudio = usesNowPlayingAudio
+    core.set("audio-exclusive", exclusiveAudio ? "yes" : "no")
+  }
   private func didPlay() {
     ListenQueue.shared.yieldPlaybackToVideo()
     if let item = currentItem { PlaybackSleepTimer.shared.beganVideo(self, item: item) }
@@ -214,6 +229,7 @@ import UIKit
   func play() {
     guard currentItem != nil else { return }
     cancelInterruption()
+    updateAudioExclusivity()
     activateAudio()
     if state.ended { seek(to: .zero) }
     state.paused = false
