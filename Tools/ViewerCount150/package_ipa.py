@@ -14,11 +14,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from patch_mpv_now_playing_1_0_50 import EXECUTABLE, INSTRUCTIONS, OFFICIAL_IPA_SHA256
 
 
-REVISION = "02"
+REVISION = "03"
 APP = "Payload/PiliNative.app"
 FRAMEWORK = "LiLiteViewers"
 FRAMEWORK_PATH = f"{APP}/Frameworks/{FRAMEWORK}.framework"
-ROW_SHA256 = "d9923bd332a77ae035c64153fe32e4647988bc6ac28b30a533587048d300a81c"
+ADAPTERS_SHA256 = "c7075e66db56a2200cd28556599ae415604a95f9a403dc6cb2d73d295697c677"
+AUDIO_RESUME = (
+    # Supply the first rebind's seek target on the original mpv serial queue.
+    # The worker retains the original target in d11 for its recovery path.
+    (0xFBDA3C, "601dab4e", "d5498d94"),  # bl LiLite150AudioResume
+)
 
 # The About panel shows the mainline release followed by our private revision.
 # Its other consumers (including the upstream update check) keep the official
@@ -36,15 +41,17 @@ ABOUT = (
 
 
 def private_executable(original: bytes, row: bytes) -> bytes:
-    if hashlib.sha256(row).hexdigest() != ROW_SHA256:
-        raise ValueError("Unexpected compiled 1.0.50 detail row")
+    if hashlib.sha256(row).hexdigest() != ADAPTERS_SHA256:
+        raise ValueError("Unexpected compiled 1.0.50 player adapters")
     # An inline Swift String (up to 15 UTF-8 bytes) at VM address 0x103310180.
     display = f"1.0.50.{REVISION}".encode("ascii")
     if len(display) > 15:
         raise ValueError("The private display version must fit in a Swift small string")
     literal = display.ljust(15, b"\0") + bytes([0xE0 | len(display)])
-    binary = bytearray(link_detail(original, row.ljust(128, b"\0") + literal))
-    for offset, expected_hex, replacement_hex in (*INSTRUCTIONS, *ABOUT):
+    adapters = bytearray(row)
+    adapters[128:144] = literal
+    binary = bytearray(link_detail(original, adapters))
+    for offset, expected_hex, replacement_hex in (*INSTRUCTIONS, *ABOUT, *AUDIO_RESUME):
         expected, replacement = bytes.fromhex(expected_hex), bytes.fromhex(replacement_hex)
         if len(expected) != len(replacement) or binary[offset:offset + len(expected)] != expected:
             raise ValueError(f"Unexpected official instruction at {offset:#x}")
