@@ -1,0 +1,15 @@
+diff --git a/player/playloop.c b/player/playloop.c
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -1159,3 +1159,11 @@ static void handle_playback_restart(struct MPContext *mpctx)
+     if (mpctx->video_status == STATUS_READY) {
++        // When only video was reattached, audio already owns a running clock.
++        // reset_video_state() zeroed the clock delta while discarding video.
++        if (mpctx->audio_status == STATUS_PLAYING && mpctx->restart_complete &&
++            !mpctx->hrseek_active && !mpctx->paused) {
++            double audio = written_audio_pts(mpctx);
++            if (audio != MP_NOPTS_VALUE && mpctx->video_pts != MP_NOPTS_VALUE)
++                mpctx->delay = audio + opts->audio_delay - mpctx->video_pts;
++        }
+         mpctx->video_status = STATUS_PLAYING;
+         get_relative_time(mpctx);

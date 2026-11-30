@@ -1,0 +1,54 @@
+name: Test mpv video resume against its audio clock
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 18
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install the headless playback test dependencies
+        run: |
+          apt-get -qq update
+          apt-get -qq install -y --no-install-recommends ca-certificates curl git build-essential meson ninja-build pkg-config ffmpeg libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libass-dev libplacebo-dev liblua5.2-dev libpulse-dev pulseaudio pulseaudio-utils python3 python3-numpy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile the stock and adjusted mpv cores from the private build's upstream tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/lilite-test
+          cd /tmp/lilite-test
+          curl -fsSL --retry 3 https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.41.0 -o mpv.tar.gz
+          echo 'ee21092a5ee427353392360929dc64645c54479aefdb5babc5cfbb5fad626209  mpv.tar.gz' | sha256sum -c
+          tar -xf mpv.tar.gz
+          cd mpv-0.41.0
+          meson setup out -Dauto_features=disabled -Dlua=enabled -Dpulse=enabled -Dlibmpv=false --buildtype=release
+          ninja -C out -j4 mpv
+          cp out/mpv ../stock
+          git apply "$GITHUB_WORKSPACE/Tools/ViewerCount150/Checks/video_clock.patch"
+          ninja -C out -j4 mpv
+          cp out/mpv ../aligned
+      - name: Measure separate audio/video tracks during foreground return
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/lilite-test
+          mkdir -p /tmp/lilite-pulse
+          chown nobody:nogroup /tmp/lilite-pulse
+          runuser -u nobody -- env HOME=/tmp/lilite-pulse XDG_RUNTIME_DIR=/tmp/lilite-pulse pulseaudio -n --daemonize=yes --exit-idle-time=-1 --disable-shm --load="module-native-protocol-unix auth-anonymous=1 socket=/tmp/lilite-pulse/socket" --load="module-null-sink sink_name=lilite channels=1 rate=48000 format=s16le"
+          export PULSE_SERVER=unix:/tmp/lilite-pulse/socket
+          pactl list short sinks
+          python3 "$GITHUB_WORKSPACE/Tools/ViewerCount150/Checks/measure_resume.py"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: mpv-resume-measurements
+          path: /tmp/lilite-test/results
+          if-no-files-found: ignore
+          retention-days: 5
