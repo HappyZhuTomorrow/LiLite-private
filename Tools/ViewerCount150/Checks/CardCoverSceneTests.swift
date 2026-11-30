@@ -247,7 +247,10 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                   let p = page.layer.presentation() else { return "stage detached" }
             let source = s.mask == nil ? p : s
             let displayedClip = source.convert(source.mask?.frame ?? source.bounds, to: g)
-            return "stageOpacity=\(s.opacity) clip(in ground)=\(displayedClip) page(in ground)=\(p.convert(p.bounds, to: g))"
+            let overlay = page.subviews.first
+            return "stageOpacity=\(s.opacity) clip(in ground)=\(displayedClip) page(in ground)=\(p.convert(p.bounds, to: g)) "
+                + "coverAlpha(model/display)=\(overlay?.alpha ?? -1)/\(overlay?.layer.presentation()?.opacity ?? -1) "
+                + "coverFrame=\(overlay?.frame ?? .null) groundChildren=\(ground.subviews.count) target=\(card)"
         }
         func sample(_ step: String) throws {
             let actual = pixel(in: ground, at: center, presented: true)
@@ -284,6 +287,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         // presentation layer that traverses the intermediate values during the fade.
         let moving = extraFrames > 0
         let explicitTransform = moving && sharedStage
+        let restartedSpring = explicitTransform && fromMarker
         let springKey = "LiLite.test.player-transform"
         // In a shared stage the real host adds a filling CA spring to the
         // page, leaving its model transform alone. Its mask takes the inverse
@@ -310,19 +314,23 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             page.transform = .identity
             page.center = CGPoint(x: full.midX, y: full.midY)
             clip.frame = startClip.applying(startMap.inverted())
-            let hold = CABasicAnimation(keyPath: "transform")
-            hold.fromValue = layerTransform(startMap)
-            hold.toValue = hold.fromValue
-            hold.duration = 0.001
-            hold.fillMode = .forwards
-            hold.isRemovedOnCompletion = false
-            page.layer.add(hold, forKey: springKey)
-            try await settle()
+            if restartedSpring {
+                // Separate stress case: replacing a filling animation can present
+                // its identity model for one sample. A committed pop must never
+                // reveal the outgoing video again in response to that sample.
+                let hold = CABasicAnimation(keyPath: "transform")
+                hold.fromValue = layerTransform(startMap)
+                hold.toValue = hold.fromValue
+                hold.duration = 0.001
+                hold.fillMode = .forwards
+                hold.isRemovedOnCompletion = false
+                page.layer.add(hold, forKey: springKey)
+                try await settle()
+            }
         } else if moving {
             pose(0.91, horizontalOffset: 42)
             try await settle()
         }
-        fixture.alpha = 0.2
         if explicitTransform {
             let spring = CASpringAnimation(keyPath: "transform")
             spring.damping = 32
@@ -330,26 +338,56 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             spring.fromValue = layerTransform(startMap)
             spring.toValue = layerTransform(endMap)
             spring.duration = spring.settlingDuration
-            spring.speed = Float(spring.duration / 0.2)
+            spring.speed = Float(spring.duration / (restartedSpring ? 0.2 : 0.5))
             spring.fillMode = .forwards
             spring.isRemovedOnCompletion = false
             page.layer.add(spring, forKey: springKey)
+            if !restartedSpring {
+                // The host starts this same spring before it fades out the stage.
+                // Require three different on-screen frame positions while the
+                // model is still at identity, then let it continue into the fade.
+                let maskMotion = UIViewPropertyAnimator(duration: 0.38, curve: .easeOut) {
+                    clip.frame = card.applying(endMap.inverted())
+                }
+                maskMotion.startAnimation()
+                var lastX: CGFloat?, changedFrames = 0
+                for _ in 0..<25 {
+                    await NextDisplayFrame.wait()
+                    guard let g = ground.layer.presentation(), let p = page.layer.presentation(),
+                          p.affineTransform().a < 0.65 else { continue }
+                    let x = p.convert(p.bounds, to: g).minX
+                    if let lastX, abs(x - lastX) > 0.05 { changedFrames += 1 }
+                    lastX = x
+                    if changedFrames >= 3 { break }
+                }
+                guard changedFrames >= 3 else {
+                    throw Failure(description: "Spring did not approach the card before fade \(caseName) \(geometry())")
+                }
+            }
         }
+        fixture.alpha = 0.2
         let fade = UIViewPropertyAnimator(duration: 0.17, curve: .linear) {
-            if explicitTransform {
+            if restartedSpring {
                 clip.frame = card.applying(endMap.inverted())
-            } else if moving {
+            } else if moving && !explicitTransform {
                 pose(1)
             }
             stage.alpha = 0
         }
         var completed = false, intermediateFrames = 0
         var exposedEdgeFrames = 0, divergentTransformFrames = 0
+        var previousCoverAlpha = page.subviews.first?.alpha ?? 0
         fade.addCompletion { _ in completed = true }
         fade.startAnimation()
         for i in 0..<90 {
             await NextDisplayFrame.wait()
             let stageOpacity = CGFloat(stage.layer.presentation()?.opacity ?? stage.layer.opacity)
+            if restartedSpring, let coverAlpha = page.subviews.first?.alpha {
+                guard coverAlpha + 0.002 >= previousCoverAlpha else {
+                    throw Failure(description: "Committed cover reversed from \(previousCoverAlpha) to \(coverAlpha) \(caseName) \(geometry())")
+                }
+                previousCoverAlpha = coverAlpha
+            }
             if stageOpacity > 0.01, stageOpacity < 0.99, stage.alpha == 0 {
                 intermediateFrames += 1
                 if explicitTransform, let visible = page.layer.presentation(),
@@ -385,7 +423,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             throw Failure(description: "Stage fade did not provide intermediate presentation frames: \(intermediateFrames)")
         }
         guard !moving || exposedEdgeFrames > 0 else {
-            throw Failure(description: "No sample of the moving clip before landing")
+            throw Failure(description: "No sample of the moving clip before landing \(caseName) \(geometry())")
         }
         guard !explicitTransform || divergentTransformFrames > 0 else {
             throw Failure(description: "Missing shared-stage model/presentation transform separation")

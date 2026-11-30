@@ -90,6 +90,7 @@ private final class ClosingCardCover: UIView {
     private let initialStageAlpha: CGFloat
     private var backing: CardCoverBacking?
     private var cardRadiusInList: CGFloat = 0
+    private var previousClip: (frame: CGRect, radius: CGFloat)?
     private var link: CADisplayLink?
 
     init(page: UIView, stage: UIView, under: UIView, ground: UIView, dim: UIView, hero: CGRect,
@@ -225,17 +226,24 @@ private final class ClosingCardCover: UIView {
             // stay within a single tree even for that first frame.
             (groundLayer, pageLayer, stageLayer, underLayer) = (ground.layer, page.layer, stage.layer, under.layer)
         }
-        let visible = clip(in: groundLayer, stage: stageLayer, page: pageLayer)
-        let current = visible.frame
-        guard current.usableCoverRect else { return }
-        let amount = CardCoverBlend.opacity(open: openSize, current: current.size, target: targetSize)
+        var visible = clip(in: groundLayer, stage: stageLayer, page: pageLayer)
+        guard visible.frame.usableCoverRect else { return }
+        var amount = CardCoverBlend.opacity(open: openSize, current: visible.frame.size, target: targetSize)
+        // Replacing the page's held CA transform with its closing spring can expose its
+        // full-size model for one display tick. After the host commits the fade, keep the
+        // cover already on screen through that gap. A drag before commitment is reversible.
+        if stage.alpha < initialStageAlpha - 0.001, amount < alpha, let previousClip {
+            amount = alpha
+            visible = previousClip
+        }
+        previousClip = visible
         UIView.performWithoutAnimation {
             if alpha != amount {
                 alpha = amount
                 picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: coverSize, alpha: amount)
             }
             supportLanding(stage: stage, page: page, under: under, ground: ground, underLayer: underLayer,
-                           groundLayer: groundLayer, clipFrame: current, radius: visible.radius)
+                           groundLayer: groundLayer, clipFrame: visible.frame, radius: visible.radius)
         }
     }
 }
