@@ -2,6 +2,14 @@ name: Build private LiLite 1.0.50
 
 on:
   workflow_dispatch:
+    inputs:
+      apple_runner:
+        description: macOS runner for the IPA and simulator checks
+        type: choice
+        default: xcode-27
+        options:
+          - xcode-27
+          - macos-26
 
 permissions:
   contents: read
@@ -33,7 +41,7 @@ jobs:
 
   ipa:
     needs: detail-row
-    runs-on: xcode-27
+    runs-on: ${{ inputs.apple_runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -97,7 +105,7 @@ jobs:
           retention-days: 7
 
   card-transition:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.apple_runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
