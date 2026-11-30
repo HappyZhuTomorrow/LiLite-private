@@ -165,7 +165,8 @@ final class PlayerModel: ObservableObject {
     syncPiPBullets()
     VideoTransport.background(
       engine, temporary: preferences.temporary ? preferences.background : nil)
-    systemMedia.setTemporary(preferences.temporary ? preferences.controls : nil)
+    systemMedia.setTemporary(
+      preferences.temporary ? preferences.controls : nil, backgroundVideo: preferences.background)
   }
   private var progressivePreview = false
   var isPreview: Bool { legacyPlan?.preview ?? (progressiveURL != nil ? progressivePreview : (dash?.isPreview ?? false)) }

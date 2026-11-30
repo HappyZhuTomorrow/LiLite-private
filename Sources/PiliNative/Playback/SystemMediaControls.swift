@@ -31,13 +31,16 @@ struct SystemMediaTitle {
   private var coverTask: Task<Void, Never>?, artwork: MPMediaItemArtwork?
   private var stamp = UUID(), commands = UUID(), enabled = true
   private var temporaryEnabled: Bool?
-  func setTemporary(_ value: Bool?) {
+  private var backgroundVideo = false
+  private weak var activatedItem: AnyObject?
+  func setTemporary(_ value: Bool?, backgroundVideo: Bool = false) {
     temporaryEnabled = value
     let next = value ?? (UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true)
-    if next != enabled {
-      enabled = next
-      updateOwnership()
-    }
+    guard next != enabled || self.backgroundVideo != backgroundVideo else { return }
+    enabled = next
+    self.backgroundVideo = backgroundVideo
+    if !backgroundVideo { activatedItem = nil }
+    updateOwnership()
   }
   var ownsSession: Bool { Self.current === self }
 
@@ -64,10 +67,19 @@ struct SystemMediaTitle {
     let token = stamp
     enabled = temporaryEnabled ?? (UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true)
     if held && enabled { adopt() }
+    let stateChanged: @MainActor @Sendable () -> Void = { [weak self] in
+      guard let self, self.stamp == token else { return }
+      self.updateOwnership()
+    }
     rateObservation = player.statePublisher.sink { [weak self] _ in
-      Task { @MainActor in
-        guard let self, self.stamp == token else { return }
-        self.updateOwnership()
+      // mpv delivers on main. AVPlayer KVO may also arrive off the main thread.
+      let publishNow = Thread.isMainThread && MainActor.assumeIsolated {
+        self?.backgroundVideo == true && self?.enabled == true
+      }
+      if publishNow {
+        MainActor.assumeIsolated { stateChanged() }
+      } else {
+        Task { @MainActor in stateChanged() }
       }
     }
     defaultsObservation = NotificationCenter.default.addObserver(
@@ -90,6 +102,8 @@ struct SystemMediaTitle {
         self.publish()
       }
     }
+    // A binding may attach after playback starts. mpv does not replay its last state.
+    if backgroundVideo && enabled { updateOwnership() }
   }
   private func updateOwnership() {
     guard let player, enabled else {
@@ -98,7 +112,18 @@ struct SystemMediaTitle {
       if wasCurrent { Self.restorePrevious() }
       return
     }
-    guard player.rate > 0 || ownsSession else { return }
+    if backgroundVideo {
+      let playing = player.playbackReady && player.timeControlStatus == .playing
+      guard playing || ownsSession else { return }
+      if playing, let item = player.playbackItem, activatedItem !== item {
+        activatedItem = item
+        try? AVAudioSession.sharedInstance().setActive(true)
+      } else if player.timeControlStatus == .paused {
+        activatedItem = nil
+      }
+    } else {
+      guard player.rate > 0 || ownsSession else { return }
+    }
     if !ownsSession { adopt() }
     else { publish() }
   }
@@ -222,6 +247,7 @@ struct SystemMediaTitle {
   private func resign() {
     guard ownsSession else { return }
     Self.current = nil
+    activatedItem = nil
     commands = UUID()
     coverTask?.cancel()
     coverTask = nil
