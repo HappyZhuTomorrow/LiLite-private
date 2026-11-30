@@ -35,6 +35,11 @@ private extension CGRect {
         origin.x.isFinite && origin.y.isFinite && width.isFinite && height.isFinite && width > 1 && height > 1
     }
 
+    func interpolated(to end: CGRect, by weight: CGFloat) -> CGRect {
+        CGRect(x: minX + (end.minX - minX) * weight, y: minY + (end.minY - minY) * weight,
+               width: width + (end.width - width) * weight, height: height + (end.height - height) * weight)
+    }
+
     func coversSameCard(as other: CGRect) -> Bool {
         let overlap = intersection(other)
         guard overlap.usableCoverRect else { return false }
@@ -43,8 +48,8 @@ private extension CGRect {
 }
 
 @MainActor
-private final class CardCoverBacking: UIView {
-    private let card = UIView()
+private final class TravellingCover: UIView {
+    private let hero = UIView()
     private let imageView: UIImageView
 
     init(image: UIImage) {
@@ -54,25 +59,28 @@ private final class CardCoverBacking: UIView {
         accessibilityElementsHidden = true
         clipsToBounds = true
         layer.cornerCurve = .continuous
-        card.clipsToBounds = true
-        card.layer.cornerCurve = .continuous
-        imageView.clipsToBounds = true
+        hero.clipsToBounds = true
+        hero.backgroundColor = .black
         imageView.contentMode = .scaleAspectFill
-        card.addSubview(imageView)
-        addSubview(card)
+        imageView.clipsToBounds = true
+        hero.addSubview(imageView)
+        addSubview(hero)
+        alpha = 0
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func place(clip: CGRect, radius: CGFloat, cardFrame: CGRect, cardRadius: CGFloat, cover: CGRect) {
+    func place(clip: CGRect, radius: CGFloat, hero heroFrame: CGRect, picture: CGRect) {
         frame = clip
         layer.cornerRadius = radius
-        card.frame = cardFrame.offsetBy(dx: -clip.minX, dy: -clip.minY)
-        card.layer.cornerRadius = cardRadius
-        imageView.frame = cover.offsetBy(dx: -cardFrame.minX, dy: -cardFrame.minY)
+        hero.frame = heroFrame.offsetBy(dx: -clip.minX, dy: -clip.minY)
+        imageView.frame = picture.offsetBy(dx: -heroFrame.minX, dy: -heroFrame.minY)
     }
 }
 
+// This transparent view belongs to the closing player so a replaced scene can clean itself
+// up. The image belongs to the transition container: fading or repainting the player must
+// not change an already visible cover. The player's presentation geometry drives both.
 @MainActor
 private final class ClosingCardCover: UIView {
     private weak var page: UIView?
@@ -81,16 +89,14 @@ private final class ClosingCardCover: UIView {
     private weak var ground: UIView?
     private weak var dim: UIView?
     private weak var initialWindow: UIWindow?
-    private let picture: UIImageView
+    private let sheet: TravellingCover
     private let openSize: CGSize
     private let coverSize: CGSize
     private let targetSize: CGSize
     private let cardInList: CGRect
     private let coverInList: CGRect
-    private let initialStageAlpha: CGFloat
-    private var backing: CardCoverBacking?
+    private var landingConfirmed = false
     private var cardRadiusInList: CGFloat = 0
-    private var previousClip: (frame: CGRect, radius: CGFloat)?
     private var link: CADisplayLink?
 
     init(page: UIView, stage: UIView, under: UIView, ground: UIView, dim: UIView, hero: CGRect,
@@ -106,26 +112,20 @@ private final class ClosingCardCover: UIView {
         self.coverSize = cover.size
         self.cardInList = under.convert(target, from: ground)
         self.coverInList = under.convert(cover, from: ground)
-        self.initialStageAlpha = stage.alpha
-        self.picture = UIImageView(image: image)
+        self.sheet = TravellingCover(image: image)
         super.init(frame: hero)
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
-        clipsToBounds = true
-        backgroundColor = .black
         alpha = 0
-        picture.clipsToBounds = true
-        picture.contentMode = .scaleAspectFill
-        picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: cover.size, alpha: 0)
-        addSubview(picture)
     }
 
-    required init?(coder: NSCoder) { return nil }
+    required init?(coder: NSCoder) { nil }
 
     func start() {
-        guard let page else { return }
+        guard let page, let stage, let ground else { return }
         for previous in page.subviews.compactMap({ $0 as? ClosingCardCover }) { previous.finish() }
         page.addSubview(self)
+        ground.insertSubview(sheet, aboveSubview: stage)
         let link = CADisplayLink(target: self, selector: #selector(tick))
         self.link = link
         link.add(to: .main, forMode: .common)
@@ -133,15 +133,13 @@ private final class ClosingCardCover: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        // On a completed pop the host removes the player before it reveals the list.
-        if link != nil, backing == nil, window == nil || window !== initialWindow { finish() }
+        if link != nil, !landingConfirmed, window == nil || window !== initialWindow { finish() }
     }
 
-    private func finish() {
+    private func finish(keepSheet: Bool = false) {
         link?.invalidate()
         link = nil
-        backing?.removeFromSuperview()
-        backing = nil
+        if !keepSheet { sheet.removeFromSuperview() }
         if superview != nil { removeFromSuperview() }
     }
 
@@ -175,100 +173,77 @@ private final class ClosingCardCover: UIView {
         return nil
     }
 
-    // Put an opaque copy at the destination, underneath the fading player but above its shadow.
-    // Only the intersection with the travelling clip is visible. The original cover remains
-    // attached to the video and UIKit blends the two as the travelling stage loses opacity.
-    private func supportLanding(stage: UIView, page: UIView, under: UIView, ground: UIView,
-                                underLayer: CALayer, groundLayer: CALayer, clipFrame: CGRect, radius: CGFloat) {
-        guard stage.alpha < initialStageAlpha - 0.001 else {
-            backing?.removeFromSuperview()
-            backing = nil
-            return
-        }
-        let card = underLayer.convert(cardInList, to: groundLayer)
-        let cover = underLayer.convert(coverInList, to: groundLayer)
-        var landing = clip(in: ground.layer, stage: stage.layer, page: page.layer)
-        let target = under.layer.convert(cardInList, to: ground.layer)
-        // When page is its own stage the host can animate its transform with an explicit
-        // CA animation. The mask's model frame is then expressed in the *ending* page's
-        // coordinates even though the page's model transform still describes the start.
-        // Accept the actual on-screen landing as well. A receding, off-target page fails both.
-        if stage === page, !landing.frame.coversSameCard(as: target), let end = springLanding(of: stage.layer) {
-            landing = end
-        }
-        let modelMatches = landing.frame.coversSameCard(as: target)
-        guard modelMatches || clipFrame.coversSameCard(as: card),
-              clipFrame.intersects(cover), let image = picture.image else {
-            backing?.removeFromSuperview()
-            backing = nil
-            return
-        }
-        let sheet = backing ?? CardCoverBacking(image: image)
-        if backing == nil {
-            backing = sheet
-            ground.insertSubview(sheet, belowSubview: stage)
-        }
-        cardRadiusInList = modelMatches
-            ? landing.radius * cardInList.width / max(1, target.width)
-            : radius * cardInList.width / max(1, card.width)
-        let cardRadius = cardRadiusInList * card.width / max(1, cardInList.width)
-        sheet.place(clip: clipFrame, radius: radius, cardFrame: card, cardRadius: cardRadius, cover: cover)
-    }
-
     private func handToList() {
-        guard let sheet = backing, let under, let initialWindow, under.window === initialWindow else {
+        guard landingConfirmed, let under, let initialWindow, under.window === initialWindow else {
             finish()
             return
         }
-        backing = nil
-        // Keep the last frame in the returning list's own coordinates across the host's
-        // teardown transaction. Reveal its live thumbnail and badges without a luminance cut.
+        let cover = sheet
         UIView.performWithoutAnimation {
-            under.addSubview(sheet)
-            sheet.place(clip: cardInList, radius: cardRadiusInList, cardFrame: cardInList,
-                        cardRadius: cardRadiusInList, cover: coverInList)
+            under.addSubview(cover)
+            cover.place(clip: cardInList, radius: cardRadiusInList, hero: coverInList, picture: coverInList)
         }
-        finish()
+        finish(keepSheet: true)
         UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
-            sheet.alpha = 0
-        } completion: { _ in sheet.removeFromSuperview() }
+            cover.alpha = 0
+        } completion: { _ in cover.removeFromSuperview() }
     }
 
     @objc private func tick() {
         guard let under, let initialWindow, under.window === initialWindow else { finish(); return }
         guard let ground, dim?.superview === ground else { handToList(); return }
         guard let page, let stage, stage.superview === ground, page === stage || page.isDescendant(of: stage)
-        else { if backing == nil { finish() }; return }
+        else { if !landingConfirmed { finish() }; return }
 
-        // In one host layout the page is its own stage. Its mask then lives in the
-        // transformed page's local coordinates. During a drag there may be no mask yet.
-        let groundLayer: CALayer, pageLayer: CALayer, stageLayer: CALayer, underLayer: CALayer
+        let groundLayer: CALayer, pageLayer: CALayer, stageLayer: CALayer, listLayer: CALayer
         if let g = ground.layer.presentation(), let p = page.layer.presentation(),
            let s = stage.layer.presentation(), let u = under.layer.presentation() {
-            (groundLayer, pageLayer, stageLayer, underLayer) = (g, p, s, u)
+            (groundLayer, pageLayer, stageLayer, listLayer) = (g, p, s, u)
         } else {
-            // A newly mounted subtree may not have a presentation yet. Conversions must
-            // stay within a single tree even for that first frame.
-            (groundLayer, pageLayer, stageLayer, underLayer) = (ground.layer, page.layer, stage.layer, under.layer)
+            (groundLayer, pageLayer, stageLayer, listLayer) = (ground.layer, page.layer, stage.layer, under.layer)
         }
-        var visible = clip(in: groundLayer, stage: stageLayer, page: pageLayer)
+        let visible = clip(in: groundLayer, stage: stageLayer, page: pageLayer)
         guard visible.frame.usableCoverRect else { return }
-        var amount = CardCoverBlend.opacity(open: openSize, current: visible.frame.size, target: targetSize)
-        // Replacing the page's held CA transform with its closing spring can expose its
-        // full-size model for one display tick. After the host commits the fade, keep the
-        // cover already on screen through that gap. A drag before commitment is reversible.
-        if stage.alpha < initialStageAlpha - 0.001, amount < alpha, let previousClip {
-            amount = alpha
-            visible = previousClip
-        }
-        previousClip = visible
-        UIView.performWithoutAnimation {
-            if alpha != amount {
-                alpha = amount
-                picture.frame = CardCoverBlend.imageFrame(hero: bounds.size, cover: coverSize, alpha: amount)
+        let amount = CardCoverBlend.opacity(open: openSize, current: visible.frame.size, target: targetSize)
+        let imageInHero = CardCoverBlend.imageFrame(hero: bounds.size, cover: coverSize, alpha: amount)
+        var hero = pageLayer.convert(frame, to: groundLayer)
+        var image = pageLayer.convert(imageInHero.offsetBy(dx: frame.minX, dy: frame.minY), to: groundLayer)
+        let destinationCover = listLayer.convert(coverInList, to: groundLayer)
+        let fadingOut = stage.alpha <= 0.001
+        if fadingOut && !landingConfirmed {
+            let target = under.layer.convert(cardInList, to: ground.layer)
+            let card = listLayer.convert(cardInList, to: groundLayer)
+            var end = clip(in: ground.layer, stage: stage.layer, page: page.layer)
+            if stage === page, !end.frame.coversSameCard(as: target), let spring = springLanding(of: stage.layer) {
+                end = spring
             }
-            supportLanding(stage: stage, page: page, under: under, ground: ground, underLayer: underLayer,
-                           groundLayer: groundLayer, clipFrame: visible.frame, radius: visible.radius)
+            if end.frame.coversSameCard(as: target) {
+                landingConfirmed = true
+                cardRadiusInList = end.radius * cardInList.width / max(1, target.width)
+            } else if visible.frame.coversSameCard(as: card)
+                        || (amount > 0.8 && image.intersection(visible.frame).coversSameCard(as: destinationCover)) {
+                // The thumbnail may be in place while the detail text beneath it is still folding.
+                landingConfirmed = true
+                cardRadiusInList = visible.radius * cardInList.width / max(1, card.width)
+            }
+        }
+        // Replacing a held transform can briefly present the full-size model. Keep the
+        // complete previous pose, including the picture's position, across that sample.
+        if landingConfirmed && amount < alpha { return }
+        let stageOpacity = CGFloat(stageLayer.opacity)
+        if landingConfirmed {
+            // Settle onto the list's moving thumbnail as the player loses visibility.
+            // At zero player opacity the same sheet is already at the handoff position.
+            let weight = (1 - stageOpacity) * amount
+            hero = hero.interpolated(to: destinationCover, by: weight)
+            image = image.interpolated(to: destinationCover, by: weight)
+        }
+        UIView.performWithoutAnimation {
+            alpha = amount
+            // A missing origin recedes without reaching the thumbnail. In that case the
+            // image fades with the player and is discarded when the original scene ends.
+            sheet.alpha = fadingOut && !landingConfirmed ? amount * stageOpacity : amount
+            sheet.place(clip: visible.frame, radius: visible.radius, hero: hero, picture: image)
         }
     }
 }

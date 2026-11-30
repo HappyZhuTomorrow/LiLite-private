@@ -2,12 +2,13 @@
 set -euo pipefail
 
 checks=$(cd -- "$(dirname -- "$0")" && pwd)
-mode=${1:-}
-if [[ $# -gt 1 || ( -n "$mode" && "$mode" != "--baseline" ) ]]; then
-    echo "Usage: $0 [--baseline]" >&2
+baseline=
+if [[ $# == 2 && $1 == "--compare-baseline" ]]; then
+    baseline=$2
+elif [[ $# != 0 ]]; then
+    echo "Usage: $0 [--compare-baseline CardCover.swift]" >&2
     exit 2
 fi
-renderer=${CARD_COVER_RENDERER:-$checks/../CardCover.swift}
 temp=$(mktemp -d)
 device=
 cleanup() {
@@ -49,9 +50,6 @@ xcrun simctl boot "$device"
 app="$temp/CardCoverTest.app"
 mkdir -p "$app"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
-xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
-    -parse-as-library -module-name CardCoverTest "$renderer" "$checks/CardCoverSceneTests.swift" \
-    -o "$app/CardCoverTest"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -70,24 +68,33 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UISceneConfigurations</key><dict/></dict>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
 xcrun simctl bootstatus "$device" -b
 bundle=com.lilite.tests.cardcover
-xcrun simctl install "$device" "$app"
-xcrun simctl launch "$device" "$bundle"
-result="$(xcrun simctl get_app_container "$device" "$bundle" data)/tmp/card-cover-result"
-for ((i=0; i<90; i++)); do
-    if [[ -f "$result" ]]; then
-        cat "$result"
-        echo
-        if [[ "$mode" == "--baseline" ]]; then
-            grep -q '^FAIL: HANDOFF_LUMINANCE_DIP ' "$result"
-        else
-            grep -q '^PASS:' "$result"
+run_renderer() {
+    local renderer=$1 expected=$2 result
+    echo "Testing $renderer"
+    xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
+        -parse-as-library -module-name CardCoverTest "$renderer" "$checks/CardCoverSceneTests.swift" \
+        -o "$app/CardCoverTest"
+    codesign --force --sign - "$app"
+    xcrun simctl install "$device" "$app"
+    xcrun simctl launch "$device" "$bundle"
+    result="$(xcrun simctl get_app_container "$device" "$bundle" data)/tmp/card-cover-result"
+    for ((i=0; i<90; i++)); do
+        if [[ -f "$result" ]]; then
+            cat "$result"
+            echo
+            grep -q "$expected" "$result"
+            xcrun simctl uninstall "$device" "$bundle"
+            return 0
         fi
-        exit
-    fi
-    sleep 1
-done
-echo "Timed out waiting for UIKit card-cover tests" >&2
-exit 1
+        sleep 1
+    done
+    echo "Timed out waiting for UIKit card-cover tests" >&2
+    return 1
+}
+
+if [[ -n "$baseline" ]]; then
+    run_renderer "$baseline" '^FAIL: PLAYER_SURFACE_LUMINANCE_DIP '
+fi
+run_renderer "${CARD_COVER_RENDERER:-$checks/../CardCover.swift}" '^PASS:'

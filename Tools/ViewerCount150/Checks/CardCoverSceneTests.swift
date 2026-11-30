@@ -40,6 +40,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var lowestTargetRatio = 1.0
     private var lowestNeighborRatio = 1.0
+    private var lowestSurfaceRatio = 1.0
     private var formerProbeReport: String?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
@@ -52,6 +53,8 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         Task { @MainActor in
             let result: String
             do {
+                try await exercise(in: controller.view, sharedStage: true, fromMarker: false,
+                                   ending: .commit(extraFrames: 0), latePlayerSurface: true)
                 for sharedStage in [false, true] {
                     for fromMarker in [false, true] {
                         for ending in [Ending.commit(extraFrames: 0), .commit(extraFrames: 2), .cancel] {
@@ -64,8 +67,8 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                         }
                     }
                 }
-                result = String(format: "PASS: minimum target/reference %.3f; minimum neighbor/reference %.3f. Stage fade, removal, live badge and cancellation passed",
-                                lowestTargetRatio, lowestNeighborRatio)
+                result = String(format: "PASS: minimum target/reference %.3f; minimum neighbor/reference %.3f; minimum cover luminance with late player surface %.3f. Stage fade, removal, live badge and cancellation passed",
+                                lowestTargetRatio, lowestNeighborRatio, lowestSurfaceRatio)
                     + (formerProbeReport.map { "\nFormer probe: " + $0 } ?? "")
             } catch {
                 result = "FAIL: \(error)" + (formerProbeReport.map { "\nFormer probe: " + $0 } ?? "")
@@ -91,11 +94,18 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         return bytes
     }
 
-    private func exercise(in root: UIView, sharedStage: Bool, fromMarker: Bool, ending: Ending) async throws {
+    private func exercise(in root: UIView, sharedStage: Bool, fromMarker: Bool, ending: Ending,
+                          latePlayerSurface: Bool = false) async throws {
         let full = CGRect(x: 0, y: 0, width: 280, height: 400)
         var cover = CGRect(x: 70, y: 125, width: 140, height: 80)
         var hero = CGRect(x: 0, y: 75, width: 280, height: 180)
         var card = CGRect(x: 70, y: 125, width: 140, height: 120)
+        if latePlayerSurface {
+            cover.size.height = 105
+            hero.size.height = hero.width * 9 / 16
+            hero.origin.y = cover.midY - hero.height / 2
+            card.size.height = cover.height + 44
+        }
         // Keep a neighboring list cell in its own gutter. None of the host's
         // page poses, including the untransformed shared stage, can cover it.
         let gutter: CGFloat = 36
@@ -118,7 +128,7 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         under.addSubview(fixture)
         let badge = UIView(frame: CGRect(x: 8, y: 58, width: 24, height: 14))
         badge.backgroundColor = .white
-        let stripe = UIView(frame: CGRect(x: 100, y: 0, width: 40, height: 80))
+        let stripe = UIView(frame: CGRect(x: 100, y: 0, width: 40, height: cover.height))
         stripe.backgroundColor = .yellow
         fixture.addSubview(stripe)
         fixture.addSubview(badge)
@@ -145,7 +155,8 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         // Apply the same clip used by the host. The shared-stage layout stores that clip
         // in page-local coordinates after its own transform. Sample real composited pixels.
         func pose(_ p: CGFloat, horizontalOffset: CGFloat = 0) {
-            let s = 1 - 0.5 * p
+            let landingScale = max(cover.width / hero.width, cover.height / hero.height)
+            let s = 1 + (landingScale - 1) * p
             page.transform = CGAffineTransform(scaleX: s, y: s)
             page.center = CGPoint(x: full.midX + horizontalOffset, y: hero.midY + s * (full.midY - hero.midY))
             let world = CGRect(x: card.minX * p + horizontalOffset, y: card.minY * p,
@@ -236,11 +247,19 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         let reference = pixel(in: ground, at: center, presented: true)
         let neighborReference = pixel(in: canvas, at: neighbor, presented: true)
         let formerReference = pixel(in: ground, at: formerProbe, presented: true)
+        // Compare the settled thumbnail at a blue patch, its center and the yellow stripe.
+        func luminance(at point: CGPoint) -> Double {
+            let rgba = pixel(in: ground, at: point, presented: true)
+            return 0.2126 * Double(rgba[0]) + 0.7152 * Double(rgba[1]) + 0.0722 * Double(rgba[2])
+        }
+        let probes = [cover.minX + 12, cover.midX, cover.maxX - 12].map { CGPoint(x: $0, y: center.y) }
+        let referenceLuma = latePlayerSurface ? probes.map(luminance) : []
         let caseName = "shared=\(sharedStage) marker=\(fromMarker) late=\(extraFrames)"
         guard reference[2] > 240, neighborReference[1] > 220 else {
             throw Failure(description: "Invalid handoff fixture \(caseName) center=\(reference) neighbor=\(neighborReference) at \(neighbor)")
         }
         var lowest = 1.0, neighborLowest = 1.0
+        var surfaceLowest = 1.0, surfaceFrames = 0
         var lowestStep = ""
         func geometry() -> String {
             guard stage.superview != nil, let g = ground.layer.presentation(), let s = stage.layer.presentation(),
@@ -366,10 +385,25 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             }
         }
         fixture.alpha = 0.2
+        // The phone recording briefly mixes a darker image into the cover before its
+        // badges reappear. A late player subview models that visual interference only.
+        // It makes no assumptions about the player or view class used on the phone.
+        let lateSurface = UIView(frame: hero)
+        if latePlayerSurface {
+            // The artwork is nearly at its destination while the shrinking page still
+            // shows detail content beneath it. Animate that lower clip independently.
+            clip.frame = stage.convert(CGRect(x: card.minX, y: card.minY, width: card.width,
+                                              height: card.height + 50), from: ground)
+            await NextDisplayFrame.wait()
+            await NextDisplayFrame.wait()
+            lateSurface.backgroundColor = UIColor(white: 0.015, alpha: 1)
+            lateSurface.alpha = 0
+            page.addSubview(lateSurface)
+        }
         let fade = UIViewPropertyAnimator(duration: 0.17, curve: .linear) {
             if restartedSpring {
                 clip.frame = card.applying(endMap.inverted())
-            } else if moving && !explicitTransform {
+            } else if latePlayerSurface || (moving && !explicitTransform) {
                 pose(1)
             }
             stage.alpha = 0
@@ -378,6 +412,11 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         var exposedEdgeFrames = 0, divergentTransformFrames = 0
         var previousCoverAlpha = page.subviews.first?.alpha ?? 0
         fade.addCompletion { _ in completed = true }
+        if latePlayerSurface {
+            UIView.animate(withDuration: 0.045, delay: 0, options: [.curveLinear]) {
+                lateSurface.alpha = 0.78
+            }
+        }
         fade.startAnimation()
         for i in 0..<90 {
             await NextDisplayFrame.wait()
@@ -390,6 +429,12 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
             }
             if stageOpacity > 0.01, stageOpacity < 0.99, stage.alpha == 0 {
                 intermediateFrames += 1
+                if latePlayerSurface {
+                    surfaceFrames += 1
+                    for (point, expected) in zip(probes, referenceLuma) {
+                        surfaceLowest = min(surfaceLowest, luminance(at: point) / expected)
+                    }
+                }
                 if explicitTransform, let visible = page.layer.presentation(),
                    abs(page.layer.affineTransform().a - visible.affineTransform().a) > 0.2 {
                     divergentTransformFrames += 1
@@ -427,6 +472,17 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         }
         guard !explicitTransform || divergentTransformFrames > 0 else {
             throw Failure(description: "Missing shared-stage model/presentation transform separation")
+        }
+        if latePlayerSurface {
+            guard surfaceFrames >= 2, referenceLuma.allSatisfy({ $0 > 10 }) else {
+                throw Failure(description: "Insufficient moving cover samples: \(surfaceFrames) \(referenceLuma)")
+            }
+            lowestSurfaceRatio = min(lowestSurfaceRatio, surfaceLowest)
+            guard surfaceLowest >= 0.82 else {
+                throw Failure(description: String(format: "PLAYER_SURFACE_LUMINANCE_DIP minimum target/reference %.3f, neighbor/reference %.3f over %d frames",
+                                                  surfaceLowest, neighborLowest, surfaceFrames))
+            }
+            lateSurface.removeFromSuperview()
         }
         stage.removeFromSuperview()
         dim.removeFromSuperview()
