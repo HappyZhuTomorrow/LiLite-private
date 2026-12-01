@@ -39,6 +39,48 @@ private struct Failure: Error { let message: String; init(_ message: String) { s
         return (body, (response as? HTTPURLResponse)?.statusCode ?? -1)
     }
 
+    static func nativeAVInput(owner: Owner, stock: URL) -> URL {
+        let original = Unmanaged.passRetained(stock as NSURL).toOpaque()
+        let selected = withExtendedLifetime(owner) {
+            adaptiveAVMaster(Unmanaged.passUnretained(owner).toOpaque(), original)
+        }
+        return Unmanaged<NSURL>.fromOpaque(selected).takeRetainedValue() as URL
+    }
+
+    static func checkNativeMore(_ owner: Owner, variants: [Stream]) throws {
+        let handle = UnsafeRawPointer(Unmanaged.passUnretained(owner).toOpaque())
+        var displayed = [16, 32, 64, 80]
+        let originalDisplay = displayed
+        withUnsafeMutablePointer(to: &displayed) { source in
+            _ = moreVideoQuality(handle, 0, UnsafeMutableRawPointer(source))
+        }
+        guard originalDisplay == [16, 32, 64, 80], displayed == [-80] + originalDisplay else {
+            throw Failure("The native portrait menu did not receive its own automatic row")
+        }
+        manualVideoQuality(handle, 1)
+        guard moreVideoQuality(handle, 1, nil) == 1 else { throw Failure("Native automatic menu action was lost") }
+        AdaptivePreference.report(quality: 64, for: owner)
+        let title = UnsafeMutablePointer<String>.allocate(capacity: 1)
+        defer { title.deallocate() }
+        guard moreVideoQuality(handle, 2, UnsafeMutableRawPointer(title)) == 1,
+              title.move() == "自动（当前 720P）" else { throw Failure("The More subtitle did not reflect the active tier") }
+        let other = Owner(variants)
+        manualVideoQuality(Unmanaged.passUnretained(other).toOpaque(), 0)
+        guard moreVideoQuality(handle, 1, nil) == 1, !AdaptivePreference.isAutomatic(for: other) else {
+            throw Failure("A manual choice in a different window interrupted this video")
+        }
+        // Future videos should use Automatic again when this user reselects it.
+        AdaptivePreference.setAutomatic(true, for: owner)
+    }
+
+    static func waitClosed(_ url: URL) async throws {
+        for _ in 0..<60 {
+            if try await get(url).1 == 404 { return }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        throw Failure("The adaptive URL was still available after its native player or item disappeared")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let folder = URL(fileURLWithPath: args[1], isDirectory: true)
@@ -53,10 +95,10 @@ private struct Failure: Error { let message: String; init(_ message: String) { s
         }
         let owner = Owner(variants), delivery = AdaptiveDelivery.shared
         AdaptivePreference.setAutomatic(false, for: owner)
-        guard delivery.canOffer(owner: owner), delivery.avURL(owner: owner, originalMaster: stock) == nil else {
+        guard delivery.canOffer(owner: owner), nativeAVInput(owner: owner, stock: stock) == stock else {
             throw Failure("Manual playback must keep its stock URL")
         }
-        AdaptivePreference.setAutomatic(true, for: owner)
+        try checkNativeMore(owner, variants: variants)
         defer { AdaptivePreference.setAutomatic(false, for: owner) }
         delivery.capture(owner)
         let high = variants.last!
@@ -86,7 +128,9 @@ private struct Failure: Error { let message: String; init(_ message: String) { s
         guard staleStatus == 403 else { throw Failure("Previous video generation still served fragments") }
         delivery.close(master)
 
-        guard let av = delivery.avURL(owner: owner, originalMaster: stock) else { throw Failure("No AV native bridge") }
+        owner.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        let av = nativeAVInput(owner: owner, stock: stock)
+        guard av != stock else { throw Failure("No AV native bridge") }
         defer { owner.player.pause(); owner.player.replaceCurrentItem(with: nil); delivery.close(av) }
         let (data, avStatus) = try await get(av)
         let text = String(decoding: data, as: UTF8.self)
@@ -105,6 +149,17 @@ private struct Failure: Error { let message: String; init(_ message: String) { s
         guard owner.player.currentItem === item, owner.player.currentTime().seconds > 1, item.presentationSize.width > 0,
               try await item.asset.loadMediaSelectionGroup(for: .audible)?.options.count == 1
         else { throw Failure("AVPlayer did not decode the adaptive master and its shared audio: \(String(describing: item.error))") }
-        print("Production delivery passed manual isolation, per-core matching, CDN ranges, stale grant, and native AVPlayer HLS playback with one source audio group.")
+        owner.player.pause()
+        owner.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        try await waitClosed(av)
+
+        var transient: Owner? = Owner(variants)
+        weak var weakOwner = transient
+        let abandoned = nativeAVInput(owner: transient!, stock: stock)
+        guard abandoned != stock, try await get(abandoned).1 == 200 else { throw Failure("No second AV session") }
+        transient = nil
+        guard weakOwner == nil else { throw Failure("AV observations retained a departed model") }
+        try await waitClosed(abandoned)
+        print("Native portrait controls, independent preferences, per-core matching, CDN ranges, stale grants, AVPlayer shared audio, item replacement and model teardown passed.")
     }
 }

@@ -1,14 +1,16 @@
 import AVFoundation
 import Foundation
+import ObjectiveC
 
 @MainActor
 private final class AdaptiveAVMonitor {
-    private static let sessions = NSMapTable<AVPlayer, AdaptiveAVMonitor>.weakToStrongObjects()
+    private static var associationKey: UInt8 = 0
     private weak var owner: AnyObject?
     private weak var player: AVPlayer?
     private let assetURL: URL
     private var timer: Any?
     private var status: NSKeyValueObservation?
+    private var itemChanges: NSKeyValueObservation?
     private var hasPlayed = false
 
     private init(owner: AnyObject, player: AVPlayer, assetURL: URL) {
@@ -18,15 +20,21 @@ private final class AdaptiveAVMonitor {
     }
 
     static func track(owner: AnyObject, originalPlayer: AVPlayer, assetURL: URL?) {
-        if let old = sessions.object(forKey: originalPlayer), let token = old.timer {
-            originalPlayer.removeTimeObserver(token)
-            old.timer = nil
-            old.status?.invalidate()
-        }
-        sessions.removeObject(forKey: originalPlayer)
+        let old = objc_getAssociatedObject(owner, &associationKey) as? AdaptiveAVMonitor
+        old?.stop()
+        objc_setAssociatedObject(owner, &associationKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         guard let assetURL else { return }
         let next = AdaptiveAVMonitor(owner: owner, player: originalPlayer, assetURL: assetURL)
-        sessions.setObject(next, forKey: originalPlayer)
+        objc_setAssociatedObject(owner, &associationKey, next, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        next.itemChanges = originalPlayer.observe(\.currentItem, options: [.old, .new]) { [weak next] _, change in
+            let oldItem = change.oldValue ?? nil
+            let newItem = change.newValue ?? nil
+            Task { @MainActor in
+                guard let next, (oldItem?.asset as? AVURLAsset)?.url == next.assetURL,
+                      (newItem?.asset as? AVURLAsset)?.url != next.assetURL else { return }
+                next.stop()
+            }
+        }
         next.status = originalPlayer.observe(\.timeControlStatus, options: [.new]) { [weak next] _, _ in
             Task { @MainActor in next?.sample() }
         }
@@ -34,6 +42,20 @@ private final class AdaptiveAVMonitor {
                                                            queue: .main) { [weak next] _ in
             Task { @MainActor in next?.sample() }
         }
+    }
+
+    private func stop() {
+        if let timer { player?.removeTimeObserver(timer) }
+        timer = nil
+        itemChanges?.invalidate()
+        status?.invalidate()
+        AdaptiveDelivery.shared.close(assetURL)
+    }
+
+    deinit {
+        // The model owns this monitor. A player can outlive the model (e.g. PiP).
+        if let timer { player?.removeTimeObserver(timer) }
+        AdaptiveDelivery.shared.close(assetURL)
     }
 
     private func sample() {
@@ -70,10 +92,11 @@ private final class AdaptiveAVMonitor {
 public func adaptiveAVMaster(_ model: UnsafeRawPointer, _ source: UnsafeRawPointer) -> UnsafeMutableRawPointer {
     let owner = Unmanaged<AnyObject>.fromOpaque(model).takeUnretainedValue()
     let original = Unmanaged<NSURL>.fromOpaque(source).takeRetainedValue()
-    let replacement = AdaptiveDelivery.shared.avURL(owner: owner, originalMaster: original as URL)
-    if let player = Mirror(reflecting: owner).descendant("player") as? AVPlayer {
-        AdaptiveAVMonitor.track(owner: owner, originalPlayer: player, assetURL: replacement)
+    guard let player = Mirror(reflecting: owner).descendant("player") as? AVPlayer else {
+        return Unmanaged.passRetained(original).toOpaque()
     }
+    let replacement = AdaptiveDelivery.shared.avURL(owner: owner, originalMaster: original as URL)
+    AdaptiveAVMonitor.track(owner: owner, originalPlayer: player, assetURL: replacement)
     let url = replacement.map { $0 as NSURL } ?? original
     return Unmanaged.passRetained(url).toOpaque()
 }

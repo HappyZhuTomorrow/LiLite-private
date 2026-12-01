@@ -137,14 +137,29 @@ final class AdaptiveSession: @unchecked Sendable {
                 selected.canSwitch(to: $0) && seen.insert($0.quality).inserted
             }
             guard !alternatives.isEmpty else { return nil }
-            async let first = index(selected)
-            let others = await withTaskGroup(of: AdaptiveRendition?.self) { group in
-                for track in alternatives { group.addTask { try? await self.index(track) } }
+            // Indexes are small but a dead CDN mirror could otherwise delay playback
+            // for a full request timeout per mirror. Keep every tier already verified at
+            // the deadline, or let the original player take over if fewer than two survived.
+            enum IndexResult { case read(AdaptiveRendition?), deadline }
+            let tracks = [selected] + alternatives
+            let indexed = await withTaskGroup(of: IndexResult.self) { group in
+                for track in tracks { group.addTask { .read(try? await self.index(track)) } }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(4))
+                    return .deadline
+                }
                 var output = [AdaptiveRendition]()
-                for await rendition in group { if let rendition { output.append(rendition) } }
+                var remaining = tracks.count
+                while remaining > 0, let result = await group.next() {
+                    guard case let .read(rendition) = result else { break }
+                    remaining -= 1
+                    if let rendition { output.append(rendition) }
+                }
+                group.cancelAll()
                 return output
             }
-            guard let media = try await AdaptiveMedia(selected: first, candidates: others, audio: nil),
+            guard let first = indexed.first(where: { $0.track == selected }),
+                  let media = AdaptiveMedia(selected: first, candidates: indexed, audio: nil),
                   await permitted() else { return nil }
             lock.withLock {
                 nativeAudioURI = audio.0

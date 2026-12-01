@@ -89,7 +89,7 @@ def main():
         playback = REPO / "Sources/PiliNative/Playback"
         modules = [HERE.parent / (name + ".swift") for name in
                    ("AdaptiveMedia", "AdaptiveSession", "AdaptiveCatalog", "AdaptiveLoopback",
-                    "AdaptiveDelivery", "AdaptivePreference")]
+                    "AdaptiveDelivery", "AdaptivePreference", "AdaptiveAV")]
         sources = [playback / (name + ".swift") for name in ("SegmentIndex", "RangeTransport", "RelayRange", "MediaRange")]
         sources.append(REPO / "Sources/PiliNative/Network/ServerCertificatePolicy.swift")
         sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
