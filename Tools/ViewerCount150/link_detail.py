@@ -15,7 +15,10 @@ LAYOUTS = {
 }
 IMPORTS = (b"_LiLite150WriteOnlineView\0", b"_LiLite150BeginCardCover\0")
 NAVIGATION_IMPORTS = (b"_LiLite152WriteHomeHeader\0", b"_LiLite152BeginDockReturn\0",
-                      b"_LiLite152DockAlreadyRevealed\0", b"_LiLite152OriginMotionPage\0")
+                      b"_LiLite152DockAlreadyRevealed\0", b"_LiLite152OriginMotionPage\0",
+                      b"_LiLite152AdaptiveCapture\0", b"_LiLite152AdaptiveLoad\0", b"_LiLite152AdaptivePoll\0",
+                      b"_LiLite152AVMaster\0", b"_LiLite152WriteQualityMenu\0", b"_LiLite152ManualQuality\0",
+                      b"_LiLite152MoreQuality\0")
 FRAMEWORK = b"@executable_path/Frameworks/LiLiteViewers.framework/LiLiteViewers\0"
 
 

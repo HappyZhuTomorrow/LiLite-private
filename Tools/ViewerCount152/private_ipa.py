@@ -5,6 +5,8 @@ import hashlib
 import sys
 from pathlib import Path
 
+from adaptive_av import AV_ADAPTIVE
+from adaptive_mpv import MPV_PATCH
 from audio import AUDIO_RESUME
 from card import CARD_CLOSE
 from detail import ABOUT, ROW, VERSION_LITERAL
@@ -17,8 +19,8 @@ sys.path.append(str(Path(__file__).resolve().parents[1] / "ViewerCount150"))
 from package_ipa import link_detail, write_package
 
 OFFICIAL = "7ed927276143e9040dd4c848d2d5cd9e335aa6fcc3a9ca8fe732bf1245910c44"
-ADAPTER_DIGEST = "59c9a72b2569f1a1faaeb7140357b16a459ba07ae749e92f58915f2cd1b2d4ef"
-REVISION = "03"
+ADAPTER_DIGEST = "f8ff2de8fdc0245eb6348bb74d69e09e0756bb955697417c8e38a3e5210d5feb"
+REVISION = "04"
 
 
 def patch_player(original: bytes, adapters: bytes):
@@ -31,7 +33,8 @@ def patch_player(original: bytes, adapters: bytes):
         raise ValueError("Unexpected private version slot")
     row[offset:offset + 16] = display.ljust(15, b"\0") + bytes([0xE0 | len(display)])
     host = bytearray(link_detail(original, row, player_navigation=True))
-    for offset, old, new in (*NOW_PLAYING, *AUDIO_RESUME, *ABOUT, *CARD_CLOSE, *DOCK_CLOSE, *HOME_BUTTON, *ORIGIN_PATCH):
+    for offset, old, new in (*NOW_PLAYING, *AUDIO_RESUME, *ABOUT, *CARD_CLOSE, *DOCK_CLOSE, *HOME_BUTTON, *ORIGIN_PATCH,
+                             *MPV_PATCH, *AV_ADAPTIVE):
         expected, replacement = bytes.fromhex(old), bytes.fromhex(new)
         if len(expected) != len(replacement) or host[offset:offset + len(expected)] != expected:
             raise ValueError(f"Unexpected 1.0.52 instruction at {offset:#x}")

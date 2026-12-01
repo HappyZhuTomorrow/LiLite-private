@@ -5,6 +5,8 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from adaptive_av import AV_ENTRY, AV_SYMBOLS
+from adaptive_mpv import MPV_ENTRY, MPV_SYMBOLS
 from audio import AUDIO_SYMBOLS
 from card import CARD_SYMBOLS
 from detail import ROW, SYMBOLS
@@ -22,6 +24,8 @@ SECTIONS = {
     ".lilite_home": ROW + 0x500,
     ".lilite_dock": ROW + 0x900,
     ".lilite_origin": ROW + 0xB00,
+    ".lilite_abr_mpv": MPV_ENTRY,
+    ".lilite_abr_av": AV_ENTRY,
 }
 
 
@@ -31,13 +35,15 @@ def assemble(output: Path):
         objects = []
         here = Path(__file__).resolve().parent
         sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
-        for source in [*sources, here / "home_button.s", here / "DockReturn.s", here / "OriginReturn.s"]:
+        for source in [*sources, here / "home_button.s", here / "DockReturn.s", here / "OriginReturn.s",
+                       here / "AdaptiveMPV.s", here / "AdaptiveAV.s"]:
             obj = temp / source.with_suffix(".o").name
             subprocess.run(["aarch64-linux-gnu-as", source, "-o", obj], check=True)
             objects.append(obj)
         elf = temp / "adapters.elf"
         sections = [f"--section-start={key}={address:#x}" for key, address in SECTIONS.items()]
-        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS, **ORIGIN_SYMBOLS}
+        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS,
+                    **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS}
         symbols = [f"--defsym={key}={address:#x}" for key, address in bindings.items()]
         subprocess.run(["aarch64-linux-gnu-ld", "-e", "_LiLite150DetailRow", f"-Ttext={ROW:#x}",
                         *sections, *symbols, *objects, "-o", elf], check=True)

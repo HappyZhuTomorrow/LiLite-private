@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 env:
-  IPA_NAME: LiLite-1.0.52.03-unsigned.ipa
+  IPA_NAME: LiLite-1.0.52.04-unsigned.ipa
 
 jobs:
   adapters:
@@ -19,8 +19,10 @@ jobs:
       - name: Assemble the build 77 playback and UI bindings
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install binutils-aarch64-linux-gnu
+          sudo apt-get -qq install binutils-aarch64-linux-gnu ffmpeg mpv
           python3 Tools/ViewerCount152/build_adapters.py "$RUNNER_TEMP/adapters.bin"
+      - name: Exercise throttled CDN ranges and compare decoded audio across mpv quality switches
+        run: python3 Tools/ViewerCount152/Checks/test_adaptive_media.py --mpv "$(command -v mpv)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: adapters-152
@@ -50,7 +52,9 @@ jobs:
             Tools/ViewerCount150/ViewerCount.swift Tools/ViewerCount150/CardCover.swift \
             Tools/ViewerCount152/HomeNavigation.swift Tools/ViewerCount152/HomeButton.swift \
             Tools/ViewerCount152/DockTransition.swift Tools/ViewerCount152/OriginNavigation.swift \
-            Tools/ViewerCount152/OriginTransition.swift
+            Tools/ViewerCount152/OriginTransition.swift Tools/ViewerCount152/Adaptive*.swift \
+            Sources/PiliNative/Playback/{SegmentIndex,RangeTransport,MediaRange,RelayRange}.swift \
+            Sources/PiliNative/Network/ServerCertificatePolicy.swift
       - name: Package the official unsigned build and test the playback and navigation paths
         run: |
           curl -fLsS --retry 3 -o "$RUNNER_TEMP/official.ipa" \
@@ -62,7 +66,7 @@ jobs:
           tools=Tools/ViewerCount152
           "$py" "$tools/private_ipa.py" "$RUNNER_TEMP/official.ipa" "$RUNNER_TEMP/adapters.bin" \
             "$RUNNER_TEMP/LiLiteViewers" "dist/$IPA_NAME"
-          for check in test_detail test_now_playing test_audio test_card test_home_navigation test_home_button test_dock test_origin_transition; do
+          for check in test_detail test_now_playing test_audio test_card test_home_navigation test_home_button test_dock test_origin_transition test_adaptive_mpv test_adaptive_av; do
             "$py" "$tools/$check.py" "$RUNNER_TEMP/official.ipa" --original
             "$py" "$tools/$check.py" "dist/$IPA_NAME"
           done
@@ -79,17 +83,36 @@ jobs:
           grep -F '_LiLite152BeginDockReturn' "$RUNNER_TEMP/imports"
           grep -F '_LiLite152DockAlreadyRevealed' "$RUNNER_TEMP/imports"
           grep -F '_LiLite152OriginMotionPage' "$RUNNER_TEMP/imports"
+          for symbol in AdaptiveCapture AdaptiveLoad AdaptivePoll AVMaster WriteQualityMenu ManualQuality MoreQuality; do
+            grep -F "_LiLite152$symbol" "$RUNNER_TEMP/imports"
+          done
           codesign --force --sign - "$fw"
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
           shasum -a 256 "dist/$IPA_NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: LiLite-1.0.52.03-unsigned
+          name: LiLite-1.0.52.04-unsigned
           path: dist/${{ env.IPA_NAME }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  adaptive-delivery:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify mpv event isolation and AVFoundation playback through the production range proxy
+        run: |
+          swiftc -parse-as-library Tools/ViewerCount152/AdaptiveMPV.swift \
+            Tools/ViewerCount152/Checks/AdaptiveMPVBridgeChecks.swift -o "$RUNNER_TEMP/mpv-check"
+          "$RUNNER_TEMP/mpv-check"
+          python3 -m venv "$RUNNER_TEMP/media-qa"
+          "$RUNNER_TEMP/media-qa/bin/pip" -q install imageio-ffmpeg==0.6.0
+          "$RUNNER_TEMP/media-qa/bin/python" Tools/ViewerCount152/Checks/test_adaptive_delivery.py
 
   navigation-ui:
     runs-on: macos-15

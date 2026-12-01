@@ -21,7 +21,7 @@ enum SegmentIndex {
   static func parse(_ data: Data, beginning: Int64) throws -> [IndexedSegment] {
     try timeline(data, beginning: beginning).segments
   }
-  static func timeline(_ data: Data, beginning: Int64) throws -> (start: Double, segments: [IndexedSegment]) {
+  static func timeline(_ data: Data, beginning: Int64, onAccessPoint: ((Bool) -> Void)? = nil) throws -> (start: Double, segments: [IndexedSegment]) {
     let b = [UInt8](data)
     var pos = 0
     func number(_ n: Int) throws -> UInt64 {
@@ -65,10 +65,13 @@ enum SegmentIndex {
       for _ in 0..<count {
         let size = try number(4)
         let ticks = try number(4)
-        _ = try number(4)
+        let sap = try number(4)
         guard size > 0, size < 0x8000_0000, ticks > 0, cursor <= Int64.max - Int64(size) else {
           throw Invalid.malformed
         }
+        // A zero SAP type is emitted even for sync samples by FFmpeg's MOV muxer.
+        // Require an immediate, leading access point for representation switches.
+        onAccessPoint?(sap >> 31 == 1 && (sap >> 28) & 7 <= 2 && sap & 0x0fff_ffff == 0)
         result.append(
           .init(
             bytes: ByteSpan(cursor, cursor + Int64(size) - 1),
