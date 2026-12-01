@@ -6,11 +6,9 @@ enum HomeButtonChecks {
     private final class Counts: NSObject {
         var back = 0
         var home = 0
-        var unexpectedSender = false
 
         @objc func receivedHome(_ note: Notification) {
             home += 1
-            unexpectedSender = note.object != nil
         }
     }
 
@@ -55,15 +53,26 @@ enum HomeButtonChecks {
         center.addObserver(counts, selector: #selector(Counts.receivedHome(_:)),
                            name: Notification.Name("pili.routes.returnHome"), object: nil)
         let host = UIHostingController(rootView: header(shown: true, headroom: 0, counts: counts))
-        controller.addChild(host)
-        host.view.frame = CGRect(x: 0, y: 90, width: 230, height: 200)
-        controller.view.addSubview(host.view)
-        host.didMove(toParent: controller)
+        let source = UIViewController()
+        let wrapper = UIViewController()
+        let nav = UINavigationController(rootViewController: source)
+        nav.setNavigationBarHidden(true, animated: false)
+        controller.addChild(nav)
+        nav.view.frame = CGRect(x: 0, y: 90, width: 230, height: 200)
+        controller.view.addSubview(nav.view)
+        nav.didMove(toParent: controller)
+        // The actual entry may own a nested SwiftUI host rather than the button directly.
+        wrapper.addChild(host)
+        host.view.frame = wrapper.view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        wrapper.view.addSubview(host.view)
+        host.didMove(toParent: wrapper)
+        nav.pushViewController(wrapper, animated: false)
         defer {
             center.removeObserver(counts)
-            host.willMove(toParent: nil)
-            host.view.removeFromSuperview()
-            host.removeFromParent()
+            nav.willMove(toParent: nil)
+            nav.view.removeFromSuperview()
+            nav.removeFromParent()
         }
         var firstY: CGFloat?
         for inset: CGFloat in [0, 25] {
@@ -71,13 +80,13 @@ enum HomeButtonChecks {
             try await Task.sleep(for: .milliseconds(280))
             host.view.layoutIfNeeded()
             guard let back = find("fixture.nativeBack", in: host.view),
-                  let home = find("player.returnHome", in: host.view) else {
-                throw Failure(description: "Native Back or visible Home button missing")
+                  let home = find("player.returnToSource", in: host.view) else {
+                throw Failure(description: "Native Back or visible source button missing")
             }
             let backRect = back.convert(back.bounds, to: host.view)
             let homeRect = home.convert(home.bounds, to: host.view)
             guard home.isEnabled, home.isUserInteractionEnabled, home.isAccessibilityElement,
-                  home.accessibilityLabel == "返回首页", home.currentImage != nil,
+                  home.accessibilityLabel == "返回来源页", home.currentImage != nil,
                   abs(homeRect.width - 44) < 1, abs(homeRect.height - 44) < 1,
                   abs(homeRect.minX - backRect.maxX) < 1, abs(homeRect.midY - backRect.midY) < 1 else {
                 throw Failure(description: "Incorrect player header layout or accessibility: Back=\(backRect) Home=\(homeRect)")
@@ -87,20 +96,31 @@ enum HomeButtonChecks {
             }
             firstY = homeRect.midY
             back.sendActions(for: .touchUpInside)
-            guard counts.back == (inset == 0 ? 1 : 2), counts.home == (inset == 0 ? 0 : 1) else {
+            guard counts.back == (inset == 0 ? 1 : 2), counts.home == 0,
+                  nav.topViewController === wrapper else {
                 throw Failure(description: "Original Back no longer has an independent action")
-            }
-            home.sendActions(for: .touchUpInside)
-            guard counts.home == counts.back, !counts.unexpectedSender else {
-                throw Failure(description: "Home did not send one native return-home request")
             }
 
             host.rootView = header(shown: false, headroom: inset, counts: counts)
             try await Task.sleep(for: .milliseconds(260))
-            if let hidden = find("player.returnHome", in: host.view),
+            if let hidden = find("player.returnToSource", in: host.view),
                hidden.isEnabled || hidden.isUserInteractionEnabled || hidden.isAccessibilityElement {
                 throw Failure(description: "Hidden player Home accepts touch or VoiceOver focus")
             }
+        }
+        host.rootView = header(shown: true, headroom: 0, counts: counts)
+        try await Task.sleep(for: .milliseconds(280))
+        guard let shortcut = find("player.returnToSource", in: host.view) else {
+            throw Failure(description: "Source shortcut missing after controls return")
+        }
+        shortcut.sendActions(for: .touchUpInside)
+        for _ in 0..<100 {
+            if nav.topViewController === source, nav.transitionCoordinator == nil { break }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        guard nav.topViewController === source, nav.viewControllers.count == 1,
+              nav.transitionCoordinator == nil, counts.home == 0, counts.back == 2 else {
+            throw Failure(description: "The shortcut did not return to the originating controller")
         }
     }
 }

@@ -121,9 +121,9 @@ def check_host(ipa, original):
     else:
         instruction, = struct.unpack("<I", site)
         assert instruction == (0x94000000 | ((ROW - BASE - CALL_SITE) // 4))
-        assert info["LiLiteRevision"] == "02"
+        assert info["LiLiteRevision"] == "03"
         literal = VERSION_LITERAL - BASE
-        assert host[literal:literal + 16] == b"1.0.52.02".ljust(15, b"\0") + b"\xe9"
+        assert host[literal:literal + 16] == b"1.0.52.03".ljust(15, b"\0") + b"\xe9"
         check_adapter(host[ROW - BASE:literal])
     print("Verified 1.0.52 video metadata, detail selection, About and both version display routes")
 

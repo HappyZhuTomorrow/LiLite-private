@@ -11,13 +11,14 @@ from detail import ABOUT, ROW, VERSION_LITERAL
 from dock import DOCK_CLOSE
 from home_button import HOME_BUTTON
 from now_playing import NOW_PLAYING
+from origin_transition import ORIGIN_PATCH
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "ViewerCount150"))
 from package_ipa import link_detail, write_package
 
 OFFICIAL = "7ed927276143e9040dd4c848d2d5cd9e335aa6fcc3a9ca8fe732bf1245910c44"
-ADAPTER_DIGEST = "5d7fc9aa0ca8168456c97c024c28a6e00700d3bda7950d4573750ee33ba31a00"
-REVISION = "02"
+ADAPTER_DIGEST = "59c9a72b2569f1a1faaeb7140357b16a459ba07ae749e92f58915f2cd1b2d4ef"
+REVISION = "03"
 
 
 def patch_player(original: bytes, adapters: bytes):
@@ -30,7 +31,7 @@ def patch_player(original: bytes, adapters: bytes):
         raise ValueError("Unexpected private version slot")
     row[offset:offset + 16] = display.ljust(15, b"\0") + bytes([0xE0 | len(display)])
     host = bytearray(link_detail(original, row, player_navigation=True))
-    for offset, old, new in (*NOW_PLAYING, *AUDIO_RESUME, *ABOUT, *CARD_CLOSE, *DOCK_CLOSE, *HOME_BUTTON):
+    for offset, old, new in (*NOW_PLAYING, *AUDIO_RESUME, *ABOUT, *CARD_CLOSE, *DOCK_CLOSE, *HOME_BUTTON, *ORIGIN_PATCH):
         expected, replacement = bytes.fromhex(old), bytes.fromhex(new)
         if len(expected) != len(replacement) or host[offset:offset + len(expected)] != expected:
             raise ValueError(f"Unexpected 1.0.52 instruction at {offset:#x}")

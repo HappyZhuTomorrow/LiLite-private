@@ -94,6 +94,6 @@ if __name__ == "__main__":
         host = ipa.read(APP + "PiliNative")
         if not args.original:
             framework = ipa.read(APP + "Frameworks/LiLiteViewers.framework/LiLiteViewers")
-            assert ROUTE in framework, "The private framework is missing the app's Home route"
+            assert ROUTE not in framework, "The player shortcut must not broadcast a global navigation reset"
     check_subscription(host)
     print(f"Native Home notification, pending-route cleanup, tab selection and single reset: {exercise_root(host)} cases passed")

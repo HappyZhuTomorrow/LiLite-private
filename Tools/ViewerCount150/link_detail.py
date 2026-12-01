@@ -15,7 +15,7 @@ LAYOUTS = {
 }
 IMPORTS = (b"_LiLite150WriteOnlineView\0", b"_LiLite150BeginCardCover\0")
 NAVIGATION_IMPORTS = (b"_LiLite152WriteHomeHeader\0", b"_LiLite152BeginDockReturn\0",
-                      b"_LiLite152DockAlreadyRevealed\0")
+                      b"_LiLite152DockAlreadyRevealed\0", b"_LiLite152OriginMotionPage\0")
 FRAMEWORK = b"@executable_path/Frameworks/LiLiteViewers.framework/LiLiteViewers\0"
 
 

@@ -80,7 +80,8 @@ run_renderer() {
     if [[ $navigation == 1 ]]; then
         local ui="$checks/../../ViewerCount152"
         sources+=(-D PLAYER_NAVIGATION "$ui/HomeNavigation.swift" "$ui/HomeButton.swift"
-                  "$ui/DockTransition.swift" "$ui/Checks/HomeButtonChecks.swift" "$ui/Checks/DockReturnChecks.swift")
+                  "$ui/OriginNavigation.swift" "$ui/OriginTransition.swift" "$ui/Checks/OriginNavigationChecks.swift"
+                  "$ui/Checks/SwiftUIOriginChecks.swift" "$ui/DockTransition.swift" "$ui/Checks/HomeButtonChecks.swift" "$ui/Checks/DockReturnChecks.swift")
     fi
     xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
         -parse-as-library -module-name CardCoverTest "${sources[@]}" \

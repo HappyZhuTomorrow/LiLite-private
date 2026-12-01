@@ -10,6 +10,7 @@ from card import CARD_SYMBOLS
 from detail import ROW, SYMBOLS
 from dock import DOCK_SYMBOLS
 from home_button import HOME_SYMBOLS
+from origin_transition import ORIGIN_SYMBOLS
 
 SHARED = Path(__file__).resolve().parents[1] / "ViewerCount150"
 SECTIONS = {
@@ -20,6 +21,7 @@ SECTIONS = {
     ".lilite_card": ROW + 0x320,
     ".lilite_home": ROW + 0x500,
     ".lilite_dock": ROW + 0x900,
+    ".lilite_origin": ROW + 0xB00,
 }
 
 
@@ -29,13 +31,13 @@ def assemble(output: Path):
         objects = []
         here = Path(__file__).resolve().parent
         sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
-        for source in [*sources, here / "home_button.s", here / "DockReturn.s"]:
+        for source in [*sources, here / "home_button.s", here / "DockReturn.s", here / "OriginReturn.s"]:
             obj = temp / source.with_suffix(".o").name
             subprocess.run(["aarch64-linux-gnu-as", source, "-o", obj], check=True)
             objects.append(obj)
         elf = temp / "adapters.elf"
         sections = [f"--section-start={key}={address:#x}" for key, address in SECTIONS.items()]
-        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS}
+        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS, **ORIGIN_SYMBOLS}
         symbols = [f"--defsym={key}={address:#x}" for key, address in bindings.items()]
         subprocess.run(["aarch64-linux-gnu-ld", "-e", "_LiLite150DetailRow", f"-Ttext={ROW:#x}",
                         *sections, *symbols, *objects, "-o", elf], check=True)
