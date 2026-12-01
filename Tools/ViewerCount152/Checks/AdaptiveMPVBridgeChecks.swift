@@ -9,6 +9,10 @@ import Glibc
 
 private typealias Load = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>, UnsafePointer<CChar>?,
     UnsafePointer<CChar>, UnsafePointer<CChar>, Double, Int32) -> Int32
+private typealias LoadWithID = @convention(c) (
+    UnsafeMutableRawPointer, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+    Double, Int32, UnsafeMutablePointer<Int64>
+) -> Int32
 private typealias Read = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>, Int32, UnsafeMutableRawPointer) -> Int32
 private typealias Write = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>, Int32, UnsafeRawPointer) -> Int32
 private typealias Release = @convention(c) (UnsafeMutableRawPointer) -> Void
@@ -46,6 +50,7 @@ final class AdaptiveDelivery {
 private final class Engine {
     var id = 40, current = "", playlist = "", vid = 2
     var requests = [String](), switches = [Int]()
+    var failNextMaster = false
     static func from(_ p: UnsafeMutableRawPointer) -> Engine {
         Unmanaged<Engine>.fromOpaque(p).takeUnretainedValue()
     }
@@ -58,6 +63,21 @@ private let load: Load = { p, url, audio, ref, ua, start, paused in
     core.id += 1
     core.playlist = String(cString: url)
     core.requests.append(core.playlist)
+    return 0
+}
+
+private let loadWithID: LoadWithID = { p, url, ref, ua, start, paused, entry in
+    let core = Engine.from(p)
+    let input = String(cString: url)
+    precondition(String(cString: ref) == "referer" && String(cString: ua) == "agent" && start == 17 && paused == 1)
+    core.requests.append(input)
+    entry.pointee = -1
+    if core.failNextMaster && input == AdaptiveDelivery.shared.url.absoluteString {
+        core.failNextMaster = false
+        return -12
+    }
+    core.id += 1
+    entry.pointee = Int64(core.id)
     return 0
 }
 
@@ -160,6 +180,30 @@ enum AdaptiveMPVBridgeChecks {
         let last = delivery.url
         pollAdaptiveMPV(handle, nil, nil, nil, nil)
         precondition(delivery.closed == [url1, url2, url3, last])
+        func openWithID(audio: String?) {
+            var entry: Int64 = -1
+            let result = withUnsafePointer(to: audio) { borrowed in
+                loadAdaptiveMPVWithID(handle, delivery.original.absoluteString, "referer", "agent", 17, 1,
+                    &entry, unsafeBitCast(loadWithID, to: UnsafeRawPointer.self),
+                    Unmanaged.passUnretained(delivery.core).toOpaque(), UnsafeRawPointer(borrowed))
+            }
+            precondition(result == 0 && entry == Int64(core.id) && entry > 0)
+        }
+
+        // Build 78 attaches native audio later by playlist ID. Its selected
+        // audio URL must still reach delivery for the bandwidth budget.
+        core.requests.removeAll()
+        delivery.active = false
+        openWithID(audio: delivery.audio.absoluteString)
+        precondition(core.requests == [delivery.original.absoluteString])
+        delivery.active = true
+        openWithID(audio: delivery.audio.absoluteString)
+        precondition(core.requests.last == delivery.url.absoluteString)
+        core.failNextMaster = true
+        openWithID(audio: delivery.audio.absoluteString)
+        precondition(Array(core.requests.suffix(2)) == [delivery.url.absoluteString, delivery.original.absoluteString])
+        openWithID(audio: nil)
+        precondition(core.requests.last == delivery.original.absoluteString)
         print("Verified native load arguments, manual to adaptive replacement, bidirectional video-only changes, stale events and shutdown.")
     }
 }

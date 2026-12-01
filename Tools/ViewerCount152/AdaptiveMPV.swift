@@ -1,6 +1,6 @@
 import Foundation
 
-// The three C exports are called only by the digest-locked build 77 adapters.
+// Each checked host build uses the load entry point for its native C signature.
 // MPVCore owns the handle and runs load, poll and shutdown on its serial queue.
 private typealias MPVRead = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>,
                                             Int32, UnsafeMutableRawPointer) -> Int32
@@ -143,6 +143,36 @@ public func loadAdaptiveMPV(_ handle: UnsafeMutableRawPointer, _ video: UnsafePo
                             _ agent: UnsafePointer<CChar>, _ start: Double, _ paused: Int32,
                             _ original: UnsafeRawPointer, _ corePointer: UnsafeRawPointer) -> Int32 {
     let load = unsafeBitCast(original, to: MPVLoad.self)
+    let selectedAudio = audio.flatMap { String(validatingUTF8: $0) }
+    return openAdaptiveMPV(handle, video, selectedAudio, referer, agent, corePointer) { input in
+        load(handle, input, audio, referer, agent, start, paused)
+    }
+}
+
+// Build 78 attaches external audio separately using the entry ID from loadfile.
+// Pass the host's storage through on every attempt, including a fixed-quality retry.
+private typealias MPVLoadWithID = @convention(c) (
+    UnsafeMutableRawPointer, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+    Double, Int32, UnsafeMutablePointer<Int64>
+) -> Int32
+
+@_cdecl("LiLite153AdaptiveLoad")
+public func loadAdaptiveMPVWithID(_ handle: UnsafeMutableRawPointer, _ video: UnsafePointer<CChar>,
+                                  _ referer: UnsafePointer<CChar>, _ agent: UnsafePointer<CChar>,
+                                  _ start: Double, _ paused: Int32, _ entryID: UnsafeMutablePointer<Int64>,
+                                  _ original: UnsafeRawPointer, _ corePointer: UnsafeRawPointer,
+                                  _ audio: UnsafeRawPointer) -> Int32 {
+    let load = unsafeBitCast(original, to: MPVLoadWithID.self)
+    let selectedAudio = audio.assumingMemoryBound(to: String?.self).pointee
+    return openAdaptiveMPV(handle, video, selectedAudio, referer, agent, corePointer) { input in
+        load(handle, input, referer, agent, start, paused, entryID)
+    }
+}
+
+private func openAdaptiveMPV(_ handle: UnsafeMutableRawPointer, _ video: UnsafePointer<CChar>,
+                             _ audio: String?, _ referer: UnsafePointer<CChar>,
+                             _ agent: UnsafePointer<CChar>, _ corePointer: UnsafeRawPointer,
+                             load: (UnsafePointer<CChar>) -> Int32) -> Int32 {
     let sessions = MPVSessions.shared
     sessions.store(nil, for: handle)
     let core = Unmanaged<AnyObject>.fromOpaque(corePointer).takeUnretainedValue()
@@ -150,17 +180,17 @@ public func loadAdaptiveMPV(_ handle: UnsafeMutableRawPointer, _ video: UnsafePo
           selected.scheme?.lowercased() == "https",
           let ref = String(validatingUTF8: referer), let ua = String(validatingUTF8: agent),
           let url = AdaptiveDelivery.shared.mpvURL(video: selected, referer: ref, userAgent: ua,
-                         audio: audio.flatMap { String(validatingUTF8: $0) }.flatMap { $0.isEmpty ? nil : URL(string: $0) },
+                         audio: audio.flatMap { $0.isEmpty ? nil : URL(string: $0) },
                          core: core) else {
-        return load(handle, video, audio, referer, agent, start, paused)
+        return load(video)
     }
-    let result = url.absoluteString.withCString { load(handle, $0, audio, referer, agent, start, paused) }
+    let result = url.absoluteString.withCString(load)
     if result >= 0 {
         sessions.store(MPVAdaptiveSession(url: url), for: handle)
         return result
     }
     AdaptiveDelivery.shared.close(url)
-    return load(handle, video, audio, referer, agent, start, paused)
+    return load(video)
 }
 
 @_cdecl("LiLite152AdaptivePoll")

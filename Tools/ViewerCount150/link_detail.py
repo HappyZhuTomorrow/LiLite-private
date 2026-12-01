@@ -4,14 +4,15 @@ import hashlib
 import struct
 
 
-# The two official builds keep the same SwiftUI row instruction and chained-import
-# format, but have different section boundaries. Refuse every other input image.
+# Pin each supported official executable before extending its load commands.
 LAYOUTS = {
     # executable SHA-256: (row slot, end of text segment, end of GOT, detail row call)
     "b217fcb431d38175cc262a22370c38ea871ac5b792a74f51963dd0383a23ddeb":
         (0x3310100, 0x3314000, 0x34CCD28, 0xEC1214),  # 1.0.50 (75)
     "faf9c7caf23c52c9d6e2ebd79ff1d44b57940b56be2de07e8d83b4668db7dd56":
         (0x34B8100, 0x34BC000, 0x367DCE0, 0xF91288),  # 1.0.52 (77)
+    "dbabca87931af4f6282bb5bb07d51d8115adf97c10f2dc13cfdd6f6c4e9a85f4":
+        (0x3568100, 0x356C000, 0x3732958, 0xFE6F78),  # 1.0.53 (78)
 }
 IMPORTS = (b"_LiLite150WriteOnlineView\0", b"_LiLite150BeginCardCover\0")
 NAVIGATION_IMPORTS = (b"_LiLite152WriteHomeHeader\0", b"_LiLite152BeginDockReturn\0",
@@ -39,9 +40,13 @@ def link_detail(original: bytes, adapter: bytes, *, player_navigation=False) -> 
     if layout is None:
         raise ValueError("Expected a supported official unsigned LiLite executable")
     row, text_end, got, call_site = layout
-    if player_navigation and row != 0x34B8100:
-        raise ValueError("The player navigation controls require the 1.0.52 layout")
+    if player_navigation and row not in (0x34B8100, 0x3568100):
+        raise ValueError("The player navigation controls require a supported navigation layout")
     bindings = IMPORTS + NAVIGATION_IMPORTS if player_navigation else IMPORTS
+    if row == 0x3568100:
+        # Build 78 passes an mpv playlist-entry output pointer during initial load.
+        bindings = tuple(b"_LiLite153AdaptiveLoad\0" if name == b"_LiLite152AdaptiveLoad\0" else name
+                         for name in bindings)
     if not adapter or len(adapter) % 4 or len(adapter) > text_end - row:
         raise ValueError("Invalid detail-row adapter size")
     if any(original[row:row + len(adapter)]) or any(original[got:got + 8 * len(bindings)]):
@@ -164,7 +169,8 @@ def link_detail(original: bytes, adapter: bytes, *, player_navigation=False) -> 
         raise ValueError("Insufficient Mach-O header padding")
     struct.pack_into("<II", result, 16, command_count + 1, len(new_commands))
     result[32:32 + len(new_commands)] = new_commands
-    if result[call_site:call_site + 4] != bytes.fromhex("5f5701f9"):
+    initialize_trailing = "3f5701f9" if row == 0x3568100 else "5f5701f9"
+    if result[call_site:call_site + 4] != bytes.fromhex(initialize_trailing):
         raise ValueError("Unexpected ArchiveMetadata.trailing initialization")
     put32(result, call_site, 0x94000000 | ((row - call_site) // 4))
     result[row:row + len(adapter)] = adapter

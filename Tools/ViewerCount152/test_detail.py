@@ -18,7 +18,7 @@ APP = "Payload/PiliNative.app/"
 REGS = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(31)]
 
 
-def exercise(code, slide, selected, initial):
+def exercise(code, slide, selected, initial, row_register=26, metadata_slot=0x98):
     machine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     entry = ROW + slide
     resolve, getter, got = (SYMBOLS[name] + slide for name in
@@ -30,14 +30,14 @@ def exercise(code, slide, selected, initial):
     for address in (entry, resolve, getter, got, factory, done):
         machine.mem_map(address & ~0xFFF, 0x1000)
     machine.mem_write(entry, code)
-    for address, value in ((got, factory), (frame + 0x98, type_info), (frame + 0x110, detail_view),
+    for address, value in ((got, factory), (frame + metadata_slot, type_info), (frame + 0x110, detail_view),
                            (row + 0x2A8, 0xBAD)):
         machine.mem_write(address, struct.pack("<Q", value))
     machine.mem_write(type_info + 0xA8, struct.pack("<i", 0x50))
     machine.mem_write(row + 0x270, struct.pack("<qB", initial or 0, initial is None))
     for i, register in enumerate(REGS):
         machine.reg_write(register, 0xAB0000 + i)
-    for register, value in ((REGS[19], frame), (REGS[26], row), (REGS[30], done), (arm.UC_ARM64_REG_SP, stack)):
+    for register, value in ((REGS[19], frame), (REGS[row_register], row), (REGS[30], done), (arm.UC_ARM64_REG_SP, stack)):
         machine.reg_write(register, value)
     before = [machine.reg_read(reg) for reg in REGS[19:]]
     calls = []
@@ -76,9 +76,9 @@ def exercise(code, slide, selected, initial):
     assert machine.reg_read(arm.UC_ARM64_REG_SP) == stack and machine.reg_read(arm.UC_ARM64_REG_PC) == done
 
 
-def check_adapter(code):
+def check_adapter(code, **layout):
     for args in product((0, 0x23450000), (None, -1, 0, 331, 2**46), (None, -1, 0, 224, 2**41)):
-        exercise(code, *args)
+        exercise(code, *args, **layout)
     print("50 ordinary-video detail cases passed, including selected and default CIDs at two slides")
 
 

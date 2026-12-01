@@ -1,8 +1,9 @@
-"""Verify build-77 AV input, menu actions and ownership at two ASLR slides."""
+"""Verify AV input, menu actions and ownership at two ASLR slides."""
 import argparse
 import struct
 from pathlib import Path
 from zipfile import ZipFile
+from typing import NamedTuple
 
 from unicorn import Uc, UC_ARCH_ARM64, UC_HOOK_CODE, UC_MODE_ARM
 from unicorn import arm64_const as arm
@@ -21,8 +22,42 @@ X = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(31)]
 PREFIX = "Payload/PiliNative.app/"
 
 
+class AVSites(NamedTuple):
+    av_url: int
+    manual_entry: int
+    compact_mode: int
+    more_mode: int
+    more_choices: int
+    more_selection: int
+    more_name: int
+    more_title: int
+    more_tap: int
+    audio_row: int
+    compact_body: int
+    saved_model: int
+    saved_manual: int
+
+
+BUILD77 = AVSites(
+    av_url=0x11649bc,
+    manual_entry=0x116076c,
+    compact_mode=0x112dacc,
+    more_mode=0xe7ca8c,
+    more_choices=0xe7cde0,
+    more_selection=0xe7cb50,
+    more_name=0xe7cb58,
+    more_title=0xe7ccc8,
+    more_tap=0xe7c788,
+    audio_row=0x100e848cc,
+    compact_body=0x112dd10,
+    saved_model=0x11602f8,
+    saved_manual=0x1160308,
+)
+
+
 class Machine:
-    def __init__(self, host, slide):
+    def __init__(self, host, slide, sites):
+        self.sites = sites
         self.slide = slide
         self.vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         self.vm.mem_map(BASE + slide, (len(host) + 4095) & -4096)
@@ -77,7 +112,7 @@ class Machine:
                 self.setx(0, selected)
             self.calls[self.av] = av
             self.setx(0, NSURL)
-            self.site(0x11649bc)
+            self.site(self.sites.av_url)
             assert self.getx(20) == selected
 
         flags = []
@@ -85,7 +120,7 @@ class Machine:
         for manual in [0, 1]:
             flags.clear()
             self.vm.mem_write(CTX + 0xb7, bytes([manual]))
-            self.site(0x116076c)
+            self.site(self.sites.manual_entry)
             assert self.getx(0) == CTX + 0x208
             assert flags == ([(OWNER, 0)] if manual else [])
 
@@ -93,7 +128,7 @@ class Machine:
         # creates its normal task even if that QN was already selected.
         for quality in [16, 32, 64, 80]:
             for tagged, manual in [(quality, 1), (-quality, 0), (quality | 0x40000000, 1)]:
-                for where in [0x112dacc, 0xe7ca8c]:
+                for where in [self.sites.compact_mode, self.sites.more_mode]:
                     self.setx(0, tagged)
                     self.site(where)
                     assert (self.getx(0), self.getx(2)) == (quality, manual)
@@ -113,25 +148,43 @@ class Machine:
             self.put(FP - 0x58, MENU)
             self.setx(19, AV_SYMBOLS["LiLite152MoreVideoRow"] + self.slide)
             self.setx(28, OWNER)
-            self.site(0xe7cde0)
+            self.site(self.sites.more_choices)
             assert calls == [(OWNER, 0, FP - 0x58)] and self.getx(23) == MENU
             calls.clear()
-            self.setx(19, 0x100e848cc + self.slide)  # separate native audio row
-            self.site(0xe7cde0)
+            self.setx(19, self.sites.audio_row + self.slide)  # separate native audio row
+            self.site(self.sites.more_choices)
             assert not calls
             for q in [-64, 64]:
                 self.put(SP, 64); self.setx(20, q); self.setx(21, OWNER)
-                self.site(0xe7cb50)
+                self.site(self.sites.more_selection)
                 assert (self.getx(21) == self.getx(20)) == (eligible if q < 0 else not eligible)
             self.setx(0, -64)
-            self.site(0xe7cb58)
+            self.site(self.sites.more_name)
             assert self.getx(0).to_bytes(8, "little")[:6].decode() == "自动"
             assert self.getx(1) == 0xe600000000000000
+
+            def title():
+                assert self.getx(0) == OWNER and self.getx(1) == 2
+                self.put(self.getx(2), 173)
+                self.put(self.getx(2) + 8, 174)
+                self.setx(0, int(eligible))
+
+            def native_name():
+                assert self.getx(0) == 64
+                self.setx(0, 273)
+                self.setx(1, 274)
+
+            self.calls[self.more] = title
+            self.hook(AV_SYMBOLS["LiLite152QualityName"], native_name)
+            self.setx(20, OWNER)
+            self.setx(0, 64)
+            self.site(self.sites.more_title)
+            assert (self.getx(0), self.getx(1)) == ((173, 174) if eligible else (273, 274))
 
         for q in [-32, 32]:
             flags.clear()
             self.setx(24, OWNER); self.setx(21, q); self.setx(8, 32)
-            self.site(0xe7c788)
+            self.site(self.sites.more_tap)
             assert flags == ([(OWNER, 1)] if q < 0 else [])
             assert bool(self.vm.reg_read(arm.UC_ARM64_REG_NZCV) & (1 << 30)) == (q == 32)
 
@@ -158,17 +211,17 @@ class Machine:
                 self.put(OUTPUT, MENU + 170)
             self.calls[self.body] = render
             self.put(OUTPUT, 0)
-            entry = AV_ENTRY + 0x180 if panel else BASE + 0x112dd10
+            entry = AV_ENTRY + 0x180 if panel else BASE + self.sites.compact_body
             self.execute(entry + self.slide, RETURN)
             assert self.get(OUTPUT) == MENU + 170
 
 
-def verify(host, framework=None, original=False):
+def verify(host, framework=None, original=False, sites=BUILD77):
     for offset, before, after in AV_ADAPTIVE:
         assert host[offset:offset + 4].hex() == (before if original else after), hex(offset)
     # The saved user action still uses changeQuality's common, actor-isolated continuation.
-    assert host[0x11602f8:0x11602fc].hex() == "d49205f9"  # PlayerModel saved in async frame
-    assert host[0x1160308:0x116030c].hex() == "c2de0239"
+    assert host[sites.saved_model:sites.saved_model + 4].hex() == "d49205f9"  # PlayerModel saved in async frame
+    assert host[sites.saved_manual:sites.saved_manual + 4].hex() == "c2de0239"
     if original: return
     if framework:
         trie, size = next(struct.unpack_from("<II", framework, p + 8) for cmd, p in commands(framework)
@@ -177,10 +230,10 @@ def verify(host, framework=None, original=False):
         for symbol in AV_EXPORTS:
             assert exports(framework[trie:trie + size], symbol.rstrip(b"\0"))
     for slide in [0, 0x3400000]:
-        Machine(host, slide).test()
+        Machine(host, slide, sites).test()
 
 
-if __name__ == "__main__":
+def main(sites=BUILD77):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ipa", type=Path)
     parser.add_argument("--original", action="store_true")
@@ -188,5 +241,9 @@ if __name__ == "__main__":
     with ZipFile(args.ipa) as z:
         host = z.read(PREFIX + "PiliNative")
         framework = None if args.original else z.read(PREFIX + "Frameworks/LiLiteViewers.framework/LiLiteViewers")
-    verify(host, framework, args.original)
+    verify(host, framework, args.original, sites)
     print("AV URL ownership, native video-only More menu, manual mode and SwiftUI player menus passed")
+
+
+if __name__ == "__main__":
+    main()
