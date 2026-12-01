@@ -14,6 +14,8 @@ LAYOUTS = {
         (0x34B8100, 0x34BC000, 0x367DCE0, 0xF91288),  # 1.0.52 (77)
 }
 IMPORTS = (b"_LiLite150WriteOnlineView\0", b"_LiLite150BeginCardCover\0")
+NAVIGATION_IMPORTS = (b"_LiLite152WriteHomeHeader\0", b"_LiLite152BeginDockReturn\0",
+                      b"_LiLite152DockAlreadyRevealed\0")
 FRAMEWORK = b"@executable_path/Frameworks/LiLiteViewers.framework/LiLiteViewers\0"
 
 
@@ -29,14 +31,17 @@ def put32(data, offset, value):
     struct.pack_into("<I", data, offset, value)
 
 
-def link_detail(original: bytes, adapter: bytes) -> bytes:
+def link_detail(original: bytes, adapter: bytes, *, player_navigation=False) -> bytes:
     layout = LAYOUTS.get(hashlib.sha256(original).hexdigest())
     if layout is None:
         raise ValueError("Expected a supported official unsigned LiLite executable")
     row, text_end, got, call_site = layout
+    if player_navigation and row != 0x34B8100:
+        raise ValueError("The player navigation controls require the 1.0.52 layout")
+    bindings = IMPORTS + NAVIGATION_IMPORTS if player_navigation else IMPORTS
     if not adapter or len(adapter) % 4 or len(adapter) > text_end - row:
         raise ValueError("Invalid detail-row adapter size")
-    if any(original[row:row + len(adapter)]) or any(original[got:got + 8 * len(IMPORTS)]):
+    if any(original[row:row + len(adapter)]) or any(original[got:got + 8 * len(bindings)]):
         raise ValueError("Unexpected contents in reserved detail-row space")
 
     command_count, command_bytes = struct.unpack_from("<II", original, 16)
@@ -67,7 +72,7 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     got_address, got_size = struct.unpack_from("<QQ", const, got_header + 32)
     if got_address + got_size != 0x100000000 + got:
         raise ValueError("Unexpected end of __got")
-    struct.pack_into("<Q", const, got_header + 40, got_size + 8 * len(IMPORTS))
+    struct.pack_into("<Q", const, got_header + 40, got_size + 8 * len(bindings))
 
     # Rebuild the chained import table in its original position at the start
     # of __LINKEDIT. Existing indices and string offsets are relative to their
@@ -82,13 +87,13 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     if ordinal != 81:
         raise ValueError("Unexpected framework ordinal")
     records = bytearray()
-    for name in IMPORTS:
+    for name in bindings:
         records.extend(struct.pack("<I", ordinal | ((len(fx) - names) << 9)))
         fx.extend(name)
     fx[names:names] = records
     fx.extend(bytes(align(len(fx), 8) - len(fx)))
     put32(fx, 12, names + len(records))
-    put32(fx, 16, count + len(IMPORTS))
+    put32(fx, 16, count + len(bindings))
     put32(fixups, 12, len(fx))
     growth = len(fx) - fx_size
 
@@ -114,21 +119,21 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     result.extend(original[fx_offset + fx_size:ind_offset])
     # N_UNDF|N_EXT, non-lazy reference, two-level framework ordinal.
     string_cursor = str_size
-    for name in IMPORTS:
+    for name in bindings:
         result.extend(struct.pack("<IBBHQ", string_cursor, 1, 0, ordinal << 8, 0))
         string_cursor += len(name)
     put32(symbols, 8, sym_offset + growth)
-    put32(symbols, 12, sym_count + len(IMPORTS))
-    put32(dynamic, 28, u32(dynamic, 28) + len(IMPORTS))  # nundefsym
+    put32(symbols, 12, sym_count + len(bindings))
+    put32(dynamic, 28, u32(dynamic, 28) + len(bindings))  # nundefsym
     put32(dynamic, 56, len(result))
-    put32(dynamic, 60, ind_count + len(IMPORTS))
+    put32(dynamic, 60, ind_count + len(bindings))
     result.extend(original[ind_offset:ind_offset + 4 * ind_count])
-    for index in range(len(IMPORTS)):
+    for index in range(len(bindings)):
         result.extend(struct.pack("<I", sym_count + index))
     result.extend(bytes(align(len(result), 8) - len(result)))
     new_str_offset = len(result)
     result.extend(original[str_offset:])
-    result.extend(b"".join(IMPORTS))
+    result.extend(b"".join(bindings))
     result.extend(bytes(align(len(result), 8) - len(result)))
     put32(symbols, 16, new_str_offset)
     put32(symbols, 20, len(result) - new_str_offset)
@@ -144,8 +149,8 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     if last >> 63 != 1 or (last >> 51) & 0xFFF:
         raise ValueError("Expected the final existing got bind to terminate its chain")
     struct.pack_into("<Q", result, got - 8, last | (2 << 51))
-    for index in range(len(IMPORTS)):
-        next_slot = 2 if index + 1 < len(IMPORTS) else 0
+    for index in range(len(bindings)):
+        next_slot = 2 if index + 1 < len(bindings) else 0
         struct.pack_into("<Q", result, got + 8 * index,
                          (1 << 63) | (next_slot << 51) | (count + index))
     dylib_size = align(24 + len(FRAMEWORK), 8)

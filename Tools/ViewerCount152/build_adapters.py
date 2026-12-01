@@ -1,4 +1,4 @@
-"""Assemble the 1.0.52 bindings for the three existing LiLite playback/UI routines."""
+"""Assemble the 1.0.52 bindings for the LiLite playback and navigation routines."""
 
 import argparse
 import subprocess
@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from audio import AUDIO_SYMBOLS
 from card import CARD_SYMBOLS
 from detail import ROW, SYMBOLS
+from dock import DOCK_SYMBOLS
+from home_button import HOME_SYMBOLS
 
 SHARED = Path(__file__).resolve().parents[1] / "ViewerCount150"
 SECTIONS = {
@@ -16,6 +18,8 @@ SECTIONS = {
     ".lilite_reset": ROW + 0x2C0,
     ".lilite_retry": ROW + 0x2E0,
     ".lilite_card": ROW + 0x320,
+    ".lilite_home": ROW + 0x500,
+    ".lilite_dock": ROW + 0x900,
 }
 
 
@@ -23,13 +27,15 @@ def assemble(output: Path):
     with TemporaryDirectory() as temporary:
         temp = Path(temporary)
         objects = []
-        for name in ("DetailRow", "AudioResume", "CardCover"):
-            obj = temp / (name + ".o")
-            subprocess.run(["aarch64-linux-gnu-as", SHARED / (name + ".s"), "-o", obj], check=True)
+        here = Path(__file__).resolve().parent
+        sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
+        for source in [*sources, here / "home_button.s", here / "DockReturn.s"]:
+            obj = temp / source.with_suffix(".o").name
+            subprocess.run(["aarch64-linux-gnu-as", source, "-o", obj], check=True)
             objects.append(obj)
         elf = temp / "adapters.elf"
         sections = [f"--section-start={key}={address:#x}" for key, address in SECTIONS.items()]
-        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS}
+        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS}
         symbols = [f"--defsym={key}={address:#x}" for key, address in bindings.items()]
         subprocess.run(["aarch64-linux-gnu-ld", "-e", "_LiLite150DetailRow", f"-Ttext={ROW:#x}",
                         *sections, *symbols, *objects, "-o", elf], check=True)

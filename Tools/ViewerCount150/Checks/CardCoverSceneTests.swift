@@ -53,6 +53,10 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
         Task { @MainActor in
             let result: String
             do {
+                #if PLAYER_NAVIGATION
+                try await HomeButtonChecks.run(in: controller)
+                try await DockReturnChecks.run(in: controller)
+                #endif
                 try await exercise(in: controller.view, sharedStage: true, fromMarker: false,
                                    ending: .commit(extraFrames: 0), latePlayerSurface: true)
                 for sharedStage in [false, true] {

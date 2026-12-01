@@ -3,10 +3,13 @@ set -euo pipefail
 
 checks=$(cd -- "$(dirname -- "$0")" && pwd)
 baseline=
-if [[ $# == 2 && $1 == "--compare-baseline" ]]; then
+navigation=0
+if [[ $# == 1 && $1 == "--player-navigation" ]]; then
+    navigation=1
+elif [[ $# == 2 && $1 == "--compare-baseline" ]]; then
     baseline=$2
 elif [[ $# != 0 ]]; then
-    echo "Usage: $0 [--compare-baseline CardCover.swift]" >&2
+    echo "Usage: $0 [--compare-baseline CardCover.swift | --player-navigation]" >&2
     exit 2
 fi
 temp=$(mktemp -d)
@@ -73,8 +76,14 @@ bundle=com.lilite.tests.cardcover
 run_renderer() {
     local renderer=$1 expected=$2 result
     echo "Testing $renderer"
+    local sources=("$renderer" "$checks/CardCoverSceneTests.swift")
+    if [[ $navigation == 1 ]]; then
+        local ui="$checks/../../ViewerCount152"
+        sources+=(-D PLAYER_NAVIGATION "$ui/HomeNavigation.swift" "$ui/HomeButton.swift"
+                  "$ui/DockTransition.swift" "$ui/Checks/HomeButtonChecks.swift" "$ui/Checks/DockReturnChecks.swift")
+    fi
     xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
-        -parse-as-library -module-name CardCoverTest "$renderer" "$checks/CardCoverSceneTests.swift" \
+        -parse-as-library -module-name CardCoverTest "${sources[@]}" \
         -o "$app/CardCoverTest"
     codesign --force --sign - "$app"
     xcrun simctl install "$device" "$app"
