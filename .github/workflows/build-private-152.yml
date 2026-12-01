@@ -1,0 +1,71 @@
+name: Build private LiLite 1.0.52
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  IPA_NAME: LiLite-1.0.52.01-unsigned.ipa
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the official IPA and the tested private renderer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/official.ipa" \
+            https://github.com/liuliuya2333/LiLite/releases/download/v1.0.52/LiLite-1.0.52-unsigned.ipa
+          gh release download v1.0.50.06 --repo "$GITHUB_REPOSITORY" \
+            --pattern LiLite-1.0.50.06-unsigned.ipa --output "$RUNNER_TEMP/previous.ipa"
+      - name: Build the private IPA and exercise the original and updated playback paths
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install binutils-aarch64-linux-gnu
+          python3 -m venv "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests/bin/pip" -q install unicorn==2.1.4
+          py="$RUNNER_TEMP/tests/bin/python"
+          tools=Tools/ViewerCount152
+          "$py" "$tools/build_adapters.py" "$RUNNER_TEMP/adapters.bin"
+          mkdir dist
+          "$py" "$tools/private_ipa.py" "$RUNNER_TEMP/official.ipa" "$RUNNER_TEMP/previous.ipa" \
+            "$RUNNER_TEMP/adapters.bin" "dist/$IPA_NAME"
+          for check in test_detail test_now_playing test_audio test_card; do
+            "$py" "$tools/$check.py" "$RUNNER_TEMP/official.ipa" --original
+            "$py" "$tools/$check.py" "dist/$IPA_NAME"
+          done
+          sha256sum "dist/$IPA_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: LiLite-1.0.52.01-unsigned
+          path: dist/${{ env.IPA_NAME }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  signing-check:
+    needs: package
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: LiLite-1.0.52.01-unsigned
+      - name: Validate the linked executable and trial-sign an unpacked copy
+        run: |
+          unzip -q "$IPA_NAME" -d "$RUNNER_TEMP/trial"
+          app="$RUNNER_TEMP/trial/Payload/PiliNative.app"
+          fw="$app/Frameworks/LiLiteViewers.framework"
+          xcrun dyld_info -validate_only "$app/PiliNative" "$fw/LiLiteViewers"
+          xcrun dyld_info -imports "$app/PiliNative" > "$RUNNER_TEMP/imports"
+          grep -F '_LiLite150WriteOnlineView' "$RUNNER_TEMP/imports"
+          grep -F '_LiLite150BeginCardCover' "$RUNNER_TEMP/imports"
+          codesign --force --sign - "$fw"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"

@@ -16,11 +16,6 @@ from unicorn import arm64_const as arm
 
 
 BASE = 0x100000000
-STAGE_CLOSING = 0x1012E16E8
-STAGE_HOOK = 0x1012E1A84
-SOURCE_LOOKUP = 0x1012D9588
-ORIGIN_OFFSET = 0x1035A2448
-BEGIN_COVER_GOT = 0x1034CCD30
 BEGIN_COVER_SYMBOL = b"_LiLite150BeginCardCover"
 FRAMEWORK = "Payload/PiliNative.app/Frameworks/LiLiteViewers.framework/LiLiteViewers"
 X = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(31)]
@@ -38,7 +33,7 @@ def u32(buf, offset):
     return struct.unpack_from("<I", buf, offset)[0]
 
 
-def check_dyld_bind(image, framework):
+def check_dyld_bind(image, framework, cover_got):
     # Require the chained bind actually used by the arm64 stub to point
     # to the packaged framework and to the expected exported symbol.
     pos = 32
@@ -53,7 +48,7 @@ def check_dyld_bind(image, framework):
         pos += size
     version, _, imports, names, count, fmt, compressed = struct.unpack_from("<7I", image, fixups)
     assert (version, fmt, compressed) == (0, 1, 0)
-    bound = struct.unpack_from("<Q", image, BEGIN_COVER_GOT - BASE)[0]
+    bound = struct.unpack_from("<Q", image, cover_got - BASE)[0]
     assert bound >> 63 == 1, "closing has no bound cover renderer in this IPA"
     number = bound & 0xFFFFFF
     assert number < count
@@ -106,6 +101,34 @@ def exports(trie, symbol):
 
 
 class Trace:
+    # Host-specific entry points, class fields and UIKit calls for the 1.0.50 build.
+    stage_closing = 0x1012E16E8
+    stage_hook = 0x1012E1A84
+    source_lookup = 0x1012D9588
+    origin_offset = 0x1035A2448
+    marker_offset = 0x1035A21D8
+    cover_got = 0x1034CCD30
+    layout_if_needed = 0x10297D100
+    weak_load = 0x10296DFBC
+    release = 0x10296CED0
+    set_alpha = 0x102984600
+    end_fade_range = (0x1012E9AE8, 0x1012E9B10)
+    system_zoom_range = (0x10138D274, 0x10138D32C)
+    disabled_range = (0x1012E7D08, 0x1012E7DA0)
+    motion_choice = 0x1012E7D40
+    reduced_ctor = 0x1012E6848
+    custom_ctor = 0x1012E649C
+    opening_offset = 0x1035A2450
+    animate_transition = 0x1012DEBEC
+    opening_entry = 0x1012DECEC
+    interactive_call = 0x1012E2860
+    end_gesture = 0x1012E38DC
+    cancel_gesture = 0x1012E3908
+    commit_gesture = 0x1012E38E0
+    gesture_close_call = 0x1012E38FC
+    button_close_call = 0x1012DECBC
+    close = 0x1012E1C54
+
     def __init__(self, image, slide):
         self.slide = slide
         self.vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -114,10 +137,10 @@ class Trace:
         self.vm.mem_map(HEAP, 0x14000)
         self.events = []
         self.vm.hook_add(UC_HOOK_CODE, self.external)
-        self.write64(ORIGIN_OFFSET + slide, 0x88)
-        self.write64(0x1035A21D8 + slide, 0x38)
+        self.write64(self.origin_offset + slide, 0x88)
+        self.write64(self.marker_offset + slide, 0x38)
         self.write64(TRANSITION + 0x88, ORIGIN)
-        self.write64(BEGIN_COVER_GOT + slide, BRIDGE)
+        self.write64(self.cover_got + slide, BRIDGE)
         for member, view in [(0x10, VIDEO), (0x18, LIST), (0x20, STAGE),
                              (0x28, GROUND), (0x38, DIM), (0x40, SHADOW)]:
             self.write64(SCENE + member, view)
@@ -134,10 +157,10 @@ class Trace:
     def external(self, vm, address, _size, _data):
         read = vm.reg_read
         result = None
-        if address == 0x10297D100 + self.slide:
+        if address == self.layout_if_needed + self.slide:
             assert read(X[0]) == LIST
             self.laid_out = True
-        elif address == SOURCE_LOOKUP + self.slide:
+        elif address == self.source_lookup + self.slide:
             assert self.laid_out, "card lookup ran before the underlying list had laid out"
             assert read(X[20]) == ORIGIN and read(X[0]) == GROUND and read(X[1]) == 1
             # 1 is no card, 0 a card without UIImage, any other value is +1 UIImage.
@@ -145,12 +168,12 @@ class Trace:
                 self.owned.append(IMAGE)
             data = FRAME + COVER + struct.pack("<dQ", 10, self.picture)
             vm.mem_write(read(X[8]), data)
-        elif address == 0x10296DFBC + self.slide:  # Swift weak load: cover marker
+        elif address == self.weak_load + self.slide:  # Swift weak load: cover marker
             assert self.picture == 0 and read(X[0]) == ORIGIN + 0x38
             result = self.marker
             if result:
                 self.owned.append(result)
-        elif address == 0x10296CED0 + self.slide:  # objc_release
+        elif address == self.release + self.slide:  # objc_release
             self.owned.remove(read(X[0]))
         elif address == BRIDGE:
             assert [read(r) for r in X[:3]] == [VIDEO, LIST, self.stage]
@@ -159,7 +182,7 @@ class Trace:
             assert self.owned == [IMAGE if self.picture == IMAGE else MARKER]
             assert struct.unpack("<Q", vm.mem_read(read(arm.UC_ARM64_REG_SP), 8))[0] == DIM
             self.events.append("cover")
-        elif address == 0x102984600 + self.slide:  # UIKit setAlpha:
+        elif address == self.set_alpha + self.slide:  # UIKit setAlpha:
             assert vm.reg_read(arm.UC_ARM64_REG_D0) == 0
             self.events.append(read(X[0]))
         else:
@@ -175,28 +198,28 @@ class Trace:
         # System zoom's registered page makes the navigation delegate return
         # nil. Reduced Motion constructs CardZoomFade instead of CardZoomTransition.
         self.vm.reg_write(X[0], 1)  # systemPages.contains(from)
-        self.run(0x10138D274, 0x10138D32C)
+        self.run(*self.system_zoom_range)
         assert self.vm.reg_read(X[0]) == 0
         self.vm.reg_write(X[22], 0)  # card zoom preference disabled
-        self.run(0x1012E7D08, 0x1012E7DA0)
+        self.run(*self.disabled_range)
         assert self.vm.reg_read(X[0]) == 0
-        for reduced, constructor in [(True, 0x1012E6848), (False, 0x1012E649C)]:
+        for reduced, constructor in [(True, self.reduced_ctor), (False, self.custom_ctor)]:
             self.vm.reg_write(X[0], int(reduced))
-            self.run(0x1012E7D40, constructor)
+            self.run(self.motion_choice, constructor)
         # The push and pop share animateTransition. Execute its real branch
         # for each opening value up to either the push or stageClosing entry.
-        self.write64(0x1035A2450 + self.slide, 0x98)
-        for opening, dest in [(True, 0x1012DECEC), (False, STAGE_CLOSING)]:
+        self.write64(self.opening_offset + self.slide, 0x98)
+        for opening, dest in [(True, self.opening_entry), (False, self.stage_closing)]:
             self.vm.mem_write(TRANSITION + 0x98, bytes([opening]))
             self.vm.reg_write(X[20], TRANSITION)
             self.vm.reg_write(arm.UC_ARM64_REG_SP, STACK)
-            self.run(0x1012DEBEC, dest)
-        self.run(0x1012E2860, STAGE_CLOSING)  # startInteractiveTransition
-        for finish, dest in [(False, 0x1012E3908), (True, 0x1012E38E0)]:
+            self.run(self.animate_transition, dest)
+        self.run(self.interactive_call, self.stage_closing)  # startInteractiveTransition
+        for finish, dest in [(False, self.cancel_gesture), (True, self.commit_gesture)]:
             self.vm.reg_write(X[21], int(finish))
-            self.run(0x1012E38DC, dest)  # end(finish:velocity:), cancel or commit
-        self.run(0x1012E38FC, 0x1012E1C54)
-        self.run(0x1012DECBC, 0x1012E1C54)
+            self.run(self.end_gesture, dest)  # end(finish:velocity:), cancel or commit
+        self.run(self.gesture_close_call, self.close)
+        self.run(self.button_close_call, self.close)
 
     def stage_return(self, has_hero, picture, marker, stage):
         self.picture, self.marker, self.stage = picture, marker, stage
@@ -213,7 +236,7 @@ class Trace:
         vm.reg_write(arm.UC_ARM64_REG_SP, STACK)
         preserved = [vm.reg_read(r) for r in X[18:30]]
         preserved[2] = SCENE  # replaced mov x20, x0
-        self.run(STAGE_HOOK, STAGE_HOOK + 4)
+        self.run(self.stage_hook, self.stage_hook + 4)
         assert [vm.reg_read(r) for r in X[18:30]] == preserved
         assert vm.reg_read(X[0]) == SCENE and vm.reg_read(arm.UC_ARM64_REG_SP) == STACK
         assert not self.owned, "leaked the source UIImage or its fallback cover marker"
@@ -224,11 +247,11 @@ class Trace:
         self.write64(SCENE + 0x20, STAGE)
         self.vm.reg_write(X[20], CLOSURE)
         self.vm.reg_write(arm.UC_ARM64_REG_SP, STACK)
-        self.run(0x1012E9AE8, 0x1012E9B10)
+        self.run(*self.end_fade_range)
         assert self.events == [STAGE, SHADOW]
 
 
-if __name__ == "__main__":
+def main(trace_type=Trace):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ipa", type=Path)
     parser.add_argument("--original", action="store_true")
@@ -237,7 +260,7 @@ if __name__ == "__main__":
         image = archive.read("Payload/PiliNative.app/PiliNative")
         framework = archive.read(FRAMEWORK) if not args.original else None
     for slide in (0, 0x3450000):
-        trace = Trace(image, slide)
+        trace = trace_type(image, slide)
         trace.routes()
         trace.end_fade()
         for hero, picture, marker, stage in product(
@@ -247,5 +270,9 @@ if __name__ == "__main__":
             events = trace.stage_return(hero, picture, marker, stage)
             assert events == expect, f"expected {expect} during shrink, got {events}"
     if framework is not None:
-        check_dyld_bind(image, framework)
+        check_dyld_bind(image, framework, trace_type.cover_got)
     print("Custom/system/reduced-motion routes, stage completion fade and 48 card cover ABI cases passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -81,18 +81,24 @@ def framework_entry(path, timestamp, executable=False):
 
 
 def package(source: Path, row: Path, framework: Path, output: Path):
-    if output.resolve() in {p.resolve() for p in (source, row, framework)}:
+    write_package(source, row, framework, output, version="1.0.50", build="75", revision=REVISION,
+                  official_digest=OFFICIAL_IPA_SHA256, patch_executable=private_executable)
+
+
+def write_package(source, row, framework, output, *, version, build, revision,
+                  official_digest, patch_executable):
+    if output.resolve() in {source.resolve(), row.resolve(), framework.resolve()}:
         raise ValueError("Choose a separate output IPA")
-    if hashlib.sha256(source.read_bytes()).hexdigest() != OFFICIAL_IPA_SHA256:
-        raise ValueError("Expected the unmodified official LiLite 1.0.50 (75) release")
+    if hashlib.sha256(source.read_bytes()).hexdigest() != official_digest:
+        raise ValueError(f"Expected the official LiLite {version} ({build}) release")
 
     with ZipFile(source) as original:
         info = plistlib.loads(original.read(f"{APP}/Info.plist"))
-        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("1.0.50", "75"):
+        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != (version, build):
             raise ValueError("Unexpected mainline release or build")
-        info["LiLiteRevision"] = REVISION
+        info["LiLiteRevision"] = revision
         modifications = {
-            EXECUTABLE: private_executable(original.read(EXECUTABLE), row.read_bytes()),
+            EXECUTABLE: patch_executable(original.read(EXECUTABLE), row.read_bytes()),
             f"{APP}/Info.plist": plistlib.dumps(info, fmt=plistlib.FMT_BINARY, sort_keys=False),
         }
         bundle = {

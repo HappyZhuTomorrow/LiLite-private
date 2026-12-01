@@ -41,6 +41,10 @@ class VideoReady:
 
 
 class ClockTrace(Trace):
+    video_ready = (0x102831C2C, 0x102831C40)
+    schedule_frame = (0x102836D98, 0x102836DAC)
+    reset_timeline = (0x102830720, 0x102830734)
+
     def flag(self, context):
         return self.vm.mem_read(context + PENDING, 1)[0]
 
@@ -67,7 +71,7 @@ class ClockTrace(Trace):
     def ready(self, context=CONTEXT):
         before = self.vm.mem_read(context, PENDING + 8)
         self.vm.reg_write(X[19], context)
-        self.run(0x102831C2C, 0x102831C40)
+        self.run(*self.video_ready)
         after = self.vm.mem_read(context, len(before))
         assert self.flag(context) == 0, "a consumed resume must not affect a subsequent READY event"
         assert struct.unpack_from("<I", after, 0x290)[0] == PLAYING
@@ -82,7 +86,7 @@ class ClockTrace(Trace):
         # known AO queue. It writes time_frame in seconds of wall time.
         self.vm.reg_write(X[20], context)
         self.set_double(8, QUEUE_SECONDS)
-        self.run(0x102836D98, 0x102836DAC)
+        self.run(*self.schedule_frame)
         return struct.unpack("<d", self.vm.mem_read(context + 0x308, 8))[0]
 
 
@@ -162,20 +166,23 @@ def check_interrupted_restore(trace):
     trace.vm.reg_write(X[19], CONTEXT)
     no_pts = 0xC3E0000000000000
     trace.vm.reg_write(X[8], no_pts)
-    trace.run(0x102830720, 0x102830734)
+    trace.run(*trace.reset_timeline)
     assert trace.flag(CONTEXT) == 0 and trace.vm.mem_read(CONTEXT + 0x298, 1) == b"\x00"
     assert trace.read64(CONTEXT + 0x3E0) == no_pts
     trace.setup_ready(VideoReady(), 30.35)
     assert trace.ready() == ORIGINAL_DELAY
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path)
-    args = parser.parse_args()
-    fixture = ClockTrace(image_bytes(args.image))
+def check_clock(fixture):
     deadlines = check_deadlines(fixture)
     guards = check_guards(fixture)
     check_ownership(fixture)
     check_interrupted_restore(fixture)
     print(f"{deadlines} frame deadlines, {guards} guard cases and per-player, reset and retry checks passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    args = parser.parse_args()
+    check_clock(ClockTrace(image_bytes(args.image)))

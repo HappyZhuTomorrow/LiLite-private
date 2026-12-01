@@ -54,20 +54,43 @@ class Playback:
 
 
 class Trace:
+    # The fixture data model is shared across builds. Each build's entry points,
+    # imported services and resolved ivar locations refer to its own executable.
+    ivars = IVARS
+    guard_pointer = 0x1034C2AE8
+    noop_services = (0x10296D890, 0x10296CEB8, 0x102980AC0, 0x10296CFA8,
+                     0x10296CF24, 0x10296DC98, 0x10296DC08)
+    release_retry_string = 0x10296DC5C
+    load_core = 0x10296E04C
+    snapshot_metadata = 0x100FC2E94
+    read_uptime = 0x10298AC20
+    bridge_string = 0x102969CC0
+    get_property = 0x102810F60
+    set_property = 0x102810F38
+    format_timestamp = 0x10296D548
+    mpv_command = 0x1028108F0
+    playback_rate = (0x100FCCE98, 0x100FCCEEC)
+    restore_flags = (0x100FCD434, 0x100FCD4D4)
+    seek_decision = (0x100FCD5F4, 0x100FCD604)
+    rebind_worker = 0x100FBD8D8
+    scrub_command = 0x100FBF8E4
+    scrub_submit = 0x100FBE5D0
+
     def __init__(self, image):
         self.vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         # Include zero-fill past the file for dynamically resolved global offsets.
-        self.vm.mem_map(BASE, max(0x3900000, (len(image) + 4095) & ~4095))
+        mapped = max(len(image), max(self.ivars) - BASE + 8)
+        self.vm.mem_map(BASE, (mapped + 4095) & ~4095)
         self.vm.mem_write(BASE, image)
         self.vm.mem_map(HEAP, 0x20000)
-        for address, offset in IVARS.items():
+        for address, offset in self.ivars.items():
             self.write64(address, offset)
         # A minimal snapshot field-offset table (speed, paused, buffering, loaded, ended).
         for member, offset in [(0x20, 0x10), (0x24, 0x20), (0x28, 0x21), (0x40, 0x22), (0x44, 0x23)]:
             self.vm.mem_write(METADATA + member, struct.pack("<i", offset))
         self.write64(CORE + 0x18, HANDLE)
         self.write64(HANDLE + 0x48, CONTEXT)
-        self.write64(0x1034C2AE8, HEAP)  # resolved stack-guard pointer
+        self.write64(self.guard_pointer, HEAP)  # resolved stack-guard pointer
         self.vm.mem_write(SWIFT_STRING + 0x20, b"videotoolbox\0")
         self.events = []
         self.vm.hook_add(UC_HOOK_CODE, self.runtime_call)
@@ -93,21 +116,20 @@ class Trace:
 
     def runtime_call(self, vm, address, size, _):
         read, write = vm.reg_read, vm.reg_write
-        if address in (0x10296D890, 0x10296CEB8, 0x102980AC0, 0x10296CFA8,
-                       0x10296CF24, 0x10296DC98, 0x10296DC08):
+        if address in self.noop_services:
             pass  # Swift access/retains/releases and ProcessInfo singleton
-        elif address == 0x10296DC5C:  # release_x19 at the end of the original retry
+        elif address == self.release_retry_string:  # release_x19 at the end of the original retry
             assert read(X[19]) == SWIFT_STRING
             self.retry_releases += 1
-        elif address == 0x10296E04C:
+        elif address == self.load_core:
             write(X[0], CORE)  # weak load of MPVCore
-        elif address == 0x100FC2E94:
+        elif address == self.snapshot_metadata:
             write(X[0], METADATA)
-        elif address == 0x10298AC20:
+        elif address == self.read_uptime:
             self.set_double(0, RETURN_TIME)
-        elif address == 0x102969CC0:
+        elif address == self.bridge_string:
             write(X[0], SWIFT_STRING)
-        elif address == 0x102810F60:
+        elif address == self.get_property:
             assert read(X[0]) == self.handle
             prop = self.string(read(X[1]))
             self.queries.append(prop)
@@ -123,18 +145,18 @@ class Trace:
             for register in X[1:18] + D[:8]:
                 write(register, 0xDEADBEEF)
             write(X[0], 0 if value is not None else 0xFFFFFFF6)
-        elif address == 0x102810F38:
+        elif address == self.set_property:
             assert read(X[0]) == self.handle
             event = ("set", self.string(read(X[1])), self.string(read(X[2])))
             fail = event == ("set", "vid", "auto") and self.events.count(event) < self.case.auto_failures
             self.events.append(event)
             write(X[0], 0xFFFFFFF6 if fail else 0)
-        elif address == 0x10296D548:  # snprintf of the target timestamp
+        elif address == self.format_timestamp:  # snprintf of the target timestamp
             number = struct.unpack("<d", vm.mem_read(read(arm.UC_ARM64_REG_SP), 8))[0]
             result = f"{number:.6f}".encode()
             vm.mem_write(read(X[0]), result + b"\0")
             write(X[0], len(result))
-        elif address == 0x1028108F0:
+        elif address == self.mpv_command:
             assert read(X[0]) == self.handle
             argv = read(X[1])
             self.events.append(tuple(self.string(self.read64(argv + 8*i)) for i in range(3)))
@@ -164,9 +186,9 @@ class Trace:
         # Resolve the effective playback rate and the foreground "needs seek" flag.
         for index, value in [(0, METADATA), (28, METADATA), (27, SNAPSHOT), (26, PLAYER)]:
             vm.reg_write(X[index], value)
-        self.run(0x100FCCE98, 0x100FCCEEC)
-        self.run(0x100FCD434, 0x100FCD4D4)
-        self.run(0x100FCD5F4, 0x100FCD604)
+        self.run(*self.playback_rate)
+        self.run(*self.restore_flags)
+        self.run(*self.seek_decision)
         seek = vm.reg_read(X[25]) & 1
         rate = self.get_double(10)
 
@@ -177,7 +199,7 @@ class Trace:
         self.set_double(1, HOST_TIME)
         self.set_double(2, rate)
         vm.reg_write(X[30], RETURN)
-        self.run(0x100FBD8D8, RETURN)
+        self.run(self.rebind_worker, RETURN)
         return self.events.copy(), rate
 
     def check_user_seek(self):
@@ -185,17 +207,19 @@ class Trace:
         # small Strings and passes it to MPVCore's ordinary command runner.
         self.vm.reg_write(X[0], SWIFT_STRING)
         self.vm.reg_write(X[19], SWIFT_STRING)
-        self.run(0x100FBF8E4, 0x100FBF8F4)
+        start = self.scrub_command
+        self.run(start, start + 0x10)
         target = b"51.25".ljust(15, b"\0") + b"\xe5"
         self.vm.mem_write(SWIFT_STRING + 0x30, target)  # String(seconds)
-        self.run(0x100FBF900, 0x100FBF930)
+        self.run(start + 0x1c, start + 0x4c)
         assert self.vm.reg_read(X[0]) == SWIFT_STRING
         args = []
         for offset in (0x20, 0x30, 0x40):
             string = self.vm.mem_read(SWIFT_STRING + offset, 16)
             args.append(bytes(string[:string[15] & 15]).decode())
         assert args == ["seek", "51.25", "absolute+exact"], args
-        assert self.vm.mem_read(0x100FBF930, 4) == struct.pack("<I", 0x97FFFB28)
+        branch = 0x94000000 | (((self.scrub_submit - (start + 0x4c)) // 4) & 0x03ffffff)
+        assert self.vm.mem_read(start + 0x4c, 4) == struct.pack("<I", branch)
 
 
 def image_bytes(path):
@@ -205,12 +229,7 @@ def image_bytes(path):
     return path.read_bytes()
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path)
-    parser.add_argument("--original", action="store_true")
-    args = parser.parse_args()
-    trace = Trace(image_bytes(args.image))
+def check_foreground(trace, original):
     # Each row specifies whether the stock and fixed builds should seek and which
     # live state the fixed build must inspect before choosing the no-seek path.
     both = ["core-idle", "audio-pts"]
@@ -245,12 +264,20 @@ if __name__ == "__main__":
             wanted.append(("set", "vid", "auto"))
         if case.auto_failures:
             wanted += wanted.copy()
-        expect_seek = before if args.original else after
+        expect_seek = before if original else after
         if expect_seek:
             target = START_PTS + (RETURN_TIME - HOST_TIME) * rate
             wanted.append(("seek", f"{target:.6f}", "absolute+exact"))
         assert events == wanted, (name, events, wanted)
         assert trace.retry_releases == int(case.auto_failures > 0), name
-        assert trace.queries == ([] if args.original else queries), (name, trace.queries)
+        assert trace.queries == ([] if original else queries), (name, trace.queries)
     trace.check_user_seek()
     print(f"{len(cases)} foreground audio scenarios and explicit user seek passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--original", action="store_true")
+    args = parser.parse_args()
+    check_foreground(Trace(image_bytes(args.image)), args.original)

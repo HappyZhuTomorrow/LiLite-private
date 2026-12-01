@@ -1,13 +1,18 @@
-"""Link the private detail-row adapter into the official LiLite 1.0.50 (75) image."""
+"""Link the private detail-row adapter into the supported official LiLite images."""
 
 import hashlib
 import struct
 
 
-OFFICIAL_SHA256 = "b217fcb431d38175cc262a22370c38ea871ac5b792a74f51963dd0383a23ddeb"
-ROW = 0x3310100
-GOT = 0x34CCD28
-CALL_SITE = 0xEC1214
+# The two official builds keep the same SwiftUI row instruction and chained-import
+# format, but have different section boundaries. Refuse every other input image.
+LAYOUTS = {
+    # executable SHA-256: (row slot, end of text segment, end of GOT, detail row call)
+    "b217fcb431d38175cc262a22370c38ea871ac5b792a74f51963dd0383a23ddeb":
+        (0x3310100, 0x3314000, 0x34CCD28, 0xEC1214),  # 1.0.50 (75)
+    "faf9c7caf23c52c9d6e2ebd79ff1d44b57940b56be2de07e8d83b4668db7dd56":
+        (0x34B8100, 0x34BC000, 0x367DCE0, 0xF91288),  # 1.0.52 (77)
+}
 IMPORTS = (b"_LiLite150WriteOnlineView\0", b"_LiLite150BeginCardCover\0")
 FRAMEWORK = b"@executable_path/Frameworks/LiLiteViewers.framework/LiLiteViewers\0"
 
@@ -25,11 +30,13 @@ def put32(data, offset, value):
 
 
 def link_detail(original: bytes, adapter: bytes) -> bytes:
-    if hashlib.sha256(original).hexdigest() != OFFICIAL_SHA256:
-        raise ValueError("Expected the original unsigned 1.0.50 (75) executable")
-    if not adapter or len(adapter) % 4 or len(adapter) > 0x3314000 - ROW:
-        raise ValueError("Invalid 1.0.50 detail-row adapter size")
-    if any(original[ROW:ROW + len(adapter)]) or any(original[GOT:GOT + 8 * len(IMPORTS)]):
+    layout = LAYOUTS.get(hashlib.sha256(original).hexdigest())
+    if layout is None:
+        raise ValueError("Expected a supported official unsigned LiLite executable")
+    row, text_end, got, call_site = layout
+    if not adapter or len(adapter) % 4 or len(adapter) > text_end - row:
+        raise ValueError("Invalid detail-row adapter size")
+    if any(original[row:row + len(adapter)]) or any(original[got:got + 8 * len(IMPORTS)]):
         raise ValueError("Unexpected contents in reserved detail-row space")
 
     command_count, command_bytes = struct.unpack_from("<II", original, 16)
@@ -49,7 +56,7 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     text = segments[b"__TEXT"]
     text_sections = u32(text, 64)
     text.extend(struct.pack("<16s16sQQ8I", b"__llviewer_row", b"__TEXT",
-                            0x100000000 + ROW, len(adapter), ROW, 8, 0, 0,
+                            0x100000000 + row, len(adapter), row, 8, 0, 0,
                             0x80000400, 0, 0, 0))
     put32(text, 4, len(text))
     put32(text, 64, text_sections + 1)
@@ -58,7 +65,7 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
     if const[got_header:got_header + 16].rstrip(b"\0") != b"__got":
         raise ValueError("Expected the final __DATA_CONST section to be __got")
     got_address, got_size = struct.unpack_from("<QQ", const, got_header + 32)
-    if got_address + got_size != 0x100000000 + GOT:
+    if got_address + got_size != 0x100000000 + got:
         raise ValueError("Unexpected end of __got")
     struct.pack_into("<Q", const, got_header + 40, got_size + 8 * len(IMPORTS))
 
@@ -133,13 +140,13 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
 
     # Extend the last existing DYLD_CHAINED_PTR_64_OFFSET chain.
     # The next field counts 4-byte strides; the import ordinal indexes fx.
-    last, = struct.unpack_from("<Q", result, GOT - 8)
+    last, = struct.unpack_from("<Q", result, got - 8)
     if last >> 63 != 1 or (last >> 51) & 0xFFF:
-        raise ValueError("Expected the final existing GOT bind to terminate its chain")
-    struct.pack_into("<Q", result, GOT - 8, last | (2 << 51))
+        raise ValueError("Expected the final existing got bind to terminate its chain")
+    struct.pack_into("<Q", result, got - 8, last | (2 << 51))
     for index in range(len(IMPORTS)):
         next_slot = 2 if index + 1 < len(IMPORTS) else 0
-        struct.pack_into("<Q", result, GOT + 8 * index,
+        struct.pack_into("<Q", result, got + 8 * index,
                          (1 << 63) | (next_slot << 51) | (count + index))
     dylib_size = align(24 + len(FRAMEWORK), 8)
     commands.append(struct.pack("<6I", 0xC, dylib_size, 24, 0, 0x10000, 0x10000)
@@ -149,8 +156,8 @@ def link_detail(original: bytes, adapter: bytes) -> bytes:
         raise ValueError("Insufficient Mach-O header padding")
     struct.pack_into("<II", result, 16, command_count + 1, len(new_commands))
     result[32:32 + len(new_commands)] = new_commands
-    if result[CALL_SITE:CALL_SITE + 4] != bytes.fromhex("5f5701f9"):
+    if result[call_site:call_site + 4] != bytes.fromhex("5f5701f9"):
         raise ValueError("Unexpected ArchiveMetadata.trailing initialization")
-    put32(result, CALL_SITE, 0x94000000 | ((ROW - CALL_SITE) // 4))
-    result[ROW:ROW + len(adapter)] = adapter
+    put32(result, call_site, 0x94000000 | ((row - call_site) // 4))
+    result[row:row + len(adapter)] = adapter
     return bytes(result)
