@@ -71,6 +71,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UISceneConfigurations</key><dict/></dict>
 </dict></plist>
 PLIST
+xcrun simctl bootstatus "$device" -b
 bundle=com.lilite.tests.cardcover
 run_renderer() {
     local renderer=$1 expected=$2 result
@@ -80,13 +81,13 @@ run_renderer() {
         local ui="$checks/../../ViewerCount152"
         sources+=(-D PLAYER_NAVIGATION "$ui/HomeNavigation.swift" "$ui/HomeButton.swift"
                   "$ui/OriginNavigation.swift" "$ui/OriginTransition.swift" "$ui/Checks/OriginNavigationChecks.swift"
-                  "$ui/Checks/SwiftUIOriginChecks.swift" "$ui/DockTransition.swift" "$ui/Checks/HomeButtonChecks.swift" "$ui/Checks/DockReturnChecks.swift")
+                  "$ui/Checks/SwiftUIOriginChecks.swift" "$ui/Checks/ItemOriginChecks.swift" "$ui/Checks/OriginTransitionChecks.swift"
+                  "$ui/DockTransition.swift" "$ui/Checks/HomeButtonChecks.swift" "$ui/Checks/DockReturnChecks.swift")
     fi
     xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \
         -parse-as-library -module-name CardCoverTest "${sources[@]}" \
         -o "$app/CardCoverTest"
     codesign --force --sign - "$app"
-    xcrun simctl bootstatus "$device" -b
     xcrun simctl install "$device" "$app"
     xcrun simctl launch "$device" "$bundle"
     result="$(xcrun simctl get_app_container "$device" "$bundle" data)/tmp/card-cover-result"

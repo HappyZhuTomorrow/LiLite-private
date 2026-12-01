@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -28,13 +29,13 @@ enum OriginTransition {
 
     @discardableResult
     static func pop(from top: UIViewController, first: UIViewController, to source: UIViewController,
-                    in navigation: UINavigationController) -> Bool {
+                    in navigation: UINavigationController, perform: (() -> Void)? = nil) -> Bool {
         let stack = navigation.viewControllers
         guard stack.last === top, let index = stack.firstIndex(where: { $0 === first }),
               index > 0, stack[index - 1] === source,
               navigation.transitionCoordinator == nil, returns.object(forKey: navigation) == nil
         else { return false }
-        if first === top {
+        if first === top, perform == nil {
             return navigation.popToViewController(source, animated: true)?.isEmpty == false
         }
 
@@ -57,17 +58,32 @@ enum OriginTransition {
             active.restorePreferredTransition?()
         }
 
+        func joinTransition() -> Bool {
+            guard returns.object(forKey: navigation) === active else { return true }
+            guard let coordinator = navigation.transitionCoordinator else { return false }
+            return coordinator.animate(alongsideTransition: nil) { _ in finish() }
+        }
+
+        if let perform {
+            // NavigationStack owns this path. Reconcile it in SwiftUI, giving
+            // UIKit the original card during any ensuing delegate selection.
+            // SwiftUI completes even when an environment dismiss is a no-op.
+            var transaction = Transaction(animation: .default)
+            transaction.addAnimationCompletion(criteria: .removed) {
+                DispatchQueue.main.async {
+                    guard returns.object(forKey: navigation) === active else { return }
+                    navigation.viewIfLoaded?.layoutIfNeeded()
+                    if !joinTransition() { finish() }
+                }
+            }
+            withTransaction(transaction) { perform() }
+            _ = joinTransition()
+            return true
+        }
+
         guard navigation.popToViewController(source, animated: true)?.isEmpty == false else {
             finish()
             return false
-        }
-
-        // SwiftUI can lay out the navigation host after popToViewController
-        // returns. Keep the first page alive through that selection. The same
-        // completion handles a finished pop and an interrupted/cancelled one.
-        func joinTransition() -> Bool {
-            guard let coordinator = navigation.transitionCoordinator else { return false }
-            return coordinator.animate(alongsideTransition: nil) { _ in finish() }
         }
         if !joinTransition() {
             DispatchQueue.main.async { if !joinTransition() { finish() } }

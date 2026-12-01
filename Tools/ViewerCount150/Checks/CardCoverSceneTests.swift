@@ -57,6 +57,8 @@ final class CardCoverTestScene: UIResponder, UIWindowSceneDelegate {
                 try await HomeButtonChecks.run(in: controller)
                 try await OriginNavigationChecks.run(in: controller)
                 try await SwiftUIOriginChecks.run(in: controller)
+                try await ItemOriginChecks.run(in: controller)
+                try await OriginTransitionChecks.run()
                 try await DockReturnChecks.run(in: controller)
                 #endif
                 try await exercise(in: controller.view, sharedStage: true, fromMarker: false,
