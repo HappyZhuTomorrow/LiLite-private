@@ -82,7 +82,8 @@ enum OriginNavigationChecks {
             tabs.view.layoutIfNeeded()
             try await ready(nav)
 
-            let untouched = [dynamicNav, searchNav, homeNav].filter { $0 !== nav }
+            let navigations: [UINavigationController] = [dynamicNav, searchNav, homeNav]
+            let untouched = navigations.filter { $0 !== nav }
             let untouchedStacks = untouched.map { $0.viewControllers.map(ObjectIdentifier.init) }
             let delegate = Delegate()
             nav.delegate = delegate
