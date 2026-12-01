@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 final class AdaptivePreference: ObservableObject {
     static let shared = AdaptivePreference()
+    let objectWillChange = ObservableObjectPublisher()
 
     private final class Session {
         var generation: UUID?
