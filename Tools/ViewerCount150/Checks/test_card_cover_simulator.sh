@@ -81,7 +81,7 @@ run_renderer() {
         local ui="$checks/../../ViewerCount152"
         sources+=(-D PLAYER_NAVIGATION "$ui/HomeNavigation.swift" "$ui/HomeButton.swift"
                   "$ui/OriginNavigation.swift" "$ui/OriginTransition.swift" "$ui/Checks/OriginNavigationChecks.swift"
-                  "$ui/Checks/SwiftUIOriginChecks.swift" "$ui/Checks/ItemOriginChecks.swift" "$ui/Checks/OriginTransitionChecks.swift"
+                  "$ui/Checks/SwiftUIOriginChecks.swift" "$ui/Checks/ItemOriginChecks.swift"
                   "$ui/DockTransition.swift" "$ui/Checks/HomeButtonChecks.swift" "$ui/Checks/DockReturnChecks.swift")
     fi
     xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" \

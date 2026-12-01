@@ -7,7 +7,6 @@ enum OriginNavigation {
     private final class Entry {
         weak var navigation: UINavigationController?
         weak var previous: UIViewController?
-        var dismiss: (() -> Void)?
 
         init(navigation: UINavigationController, previous: UIViewController?) {
             self.navigation = navigation
@@ -18,18 +17,13 @@ enum OriginNavigation {
     private static let entries = NSMapTable<UIViewController, Entry>.weakToStrongObjects()
     private static let waiting = NSMapTable<UINavigationController, UIViewController>.weakToWeakObjects()
 
-    static func register(video: UIViewController, in navigation: UINavigationController, dismiss: (() -> Void)? = nil) {
+    static func register(video: UIViewController, in navigation: UINavigationController) {
         let stack = navigation.viewControllers
         guard let index = stack.firstIndex(where: { $0 === video }) else { return }
         let previous = index == 0 ? nil : stack[index - 1]
         if let existing = entries.object(forKey: video),
-           existing.navigation === navigation, existing.previous === previous {
-            if let dismiss { existing.dismiss = dismiss }
-        } else {
-            let entry = Entry(navigation: navigation, previous: previous)
-            entry.dismiss = dismiss
-            entries.setObject(entry, forKey: video)
-        }
+           existing.navigation === navigation, existing.previous === previous { return }
+        entries.setObject(Entry(navigation: navigation, previous: previous), forKey: video)
     }
 
     @discardableResult
@@ -70,9 +64,6 @@ enum OriginNavigation {
             first = candidate
         }
         guard first > 0 else { return false }
-        // The first destination owns the SwiftUI presentation that introduced
-        // this entire chain, including NavigationStack's bound path.
-        return OriginTransition.pop(from: video, first: stack[first], to: stack[first - 1], in: navigation,
-                                    perform: entries.object(forKey: stack[first])?.dismiss)
+        return OriginTransition.pop(from: video, first: stack[first], to: stack[first - 1], in: navigation)
     }
 }

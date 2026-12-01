@@ -4,7 +4,6 @@ import UIKit
 @MainActor
 private struct PlayerOriginControl: UIViewRepresentable {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.isPresented) private var isPresented
     let shown: Bool
 
     init(shown: Bool) { self.shown = shown }
@@ -12,7 +11,6 @@ private struct PlayerOriginControl: UIViewRepresentable {
     final class Button: UIButton {
         private weak var registeredVideo: UIViewController?
         var closePresentation: (() -> Void)?
-        var closeDestination: (() -> Void)?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -25,9 +23,9 @@ private struct PlayerOriginControl: UIViewRepresentable {
             registerVideoIfNeeded()
         }
 
-        func registerVideoIfNeeded(refresh: Bool = false) {
-            if window != nil, refresh || registeredVideo == nil {
-                registeredVideo = HomeNavigation.register(containing: self, dismiss: closeDestination)
+        func registerVideoIfNeeded() {
+            if window != nil, registeredVideo == nil {
+                registeredVideo = HomeNavigation.register(containing: self)
             }
         }
 
@@ -66,9 +64,8 @@ private struct PlayerOriginControl: UIViewRepresentable {
 
     func updateUIView(_ button: Button, context: Context) {
         let dismiss = self.dismiss
-        button.closePresentation = { withAnimation { dismiss() } }
-        button.closeDestination = isPresented ? { dismiss() } : nil
-        button.registerVideoIfNeeded(refresh: true)
+        button.closePresentation = { dismiss() }
+        button.registerVideoIfNeeded()
         button.isEnabled = shown
         button.isUserInteractionEnabled = shown
         button.isAccessibilityElement = shown

@@ -21,9 +21,9 @@ enum HomeNavigation {
         return nil
     }
 
-    static func register(containing view: UIView, dismiss: (() -> Void)? = nil) -> UIViewController? {
+    static func register(containing view: UIView) -> UIViewController? {
         guard let page = location(of: view) else { return nil }
-        OriginNavigation.register(video: page.video, in: page.nav, dismiss: dismiss)
+        OriginNavigation.register(video: page.video, in: page.nav)
         return page.video
     }
 
