@@ -36,6 +36,8 @@ class AVSites(NamedTuple):
     compact_body: int
     saved_model: int
     saved_manual: int
+    manual_flag: int = 0xb7
+    result_buffer: int = 0x208
 
 
 BUILD77 = AVSites(
@@ -119,9 +121,9 @@ class Machine:
         self.calls[self.manual] = lambda: flags.append((self.getx(0), self.getx(1)))
         for manual in [0, 1]:
             flags.clear()
-            self.vm.mem_write(CTX + 0xb7, bytes([manual]))
+            self.vm.mem_write(CTX + self.sites.manual_flag, bytes([manual]))
             self.site(self.sites.manual_entry)
-            assert self.getx(0) == CTX + 0x208
+            assert self.getx(0) == CTX + self.sites.result_buffer
             assert flags == ([(OWNER, 0)] if manual else [])
 
         # When opting in or explicitly locking the current QN, the stock setter
@@ -221,7 +223,8 @@ def verify(host, framework=None, original=False, sites=BUILD77):
         assert host[offset:offset + 4].hex() == (before if original else after), hex(offset)
     # The saved user action still uses changeQuality's common, actor-isolated continuation.
     assert host[sites.saved_model:sites.saved_model + 4].hex() == "d49205f9"  # PlayerModel saved in async frame
-    assert host[sites.saved_manual:sites.saved_manual + 4].hex() == "c2de0239"
+    # strb w2, [x22, #manualVideo]
+    assert u32(host, sites.saved_manual) == (0x390002c2 | (sites.manual_flag << 10))
     if original: return
     if framework:
         trie, size = next(struct.unpack_from("<II", framework, p + 8) for cmd, p in commands(framework)
@@ -233,7 +236,7 @@ def verify(host, framework=None, original=False, sites=BUILD77):
         Machine(host, slide, sites).test()
 
 
-def main(sites=BUILD77):
+def main(sites=BUILD77, native_flow_check=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ipa", type=Path)
     parser.add_argument("--original", action="store_true")
@@ -241,6 +244,8 @@ def main(sites=BUILD77):
     with ZipFile(args.ipa) as z:
         host = z.read(PREFIX + "PiliNative")
         framework = None if args.original else z.read(PREFIX + "Frameworks/LiLiteViewers.framework/LiLiteViewers")
+    if native_flow_check:
+        native_flow_check(host)
     verify(host, framework, args.original, sites)
     print("AV URL ownership, native video-only More menu, manual mode and SwiftUI player menus passed")
 

@@ -1,9 +1,8 @@
 """Assemble the 1.0.53 bindings for the LiLite playback and navigation routines."""
 
 import argparse
-import subprocess
+import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from adaptive_av import AV_ENTRY, AV_SYMBOLS
 from adaptive_mpv import MPV_ENTRY, MPV_SYMBOLS
@@ -15,6 +14,9 @@ from home_button import HOME_SYMBOLS
 from origin_transition import ORIGIN_SYMBOLS
 
 SHARED = Path(__file__).resolve().parents[1] / "ViewerCount150"
+sys.path.append(str(SHARED))
+from build_release_adapters import assemble as assemble_sections
+
 SECTIONS = {
     ".lilite_resume": ROW + 0x90,
     ".lilite_clock": ROW + 0x180,
@@ -30,28 +32,14 @@ SECTIONS = {
 
 
 def assemble(output: Path):
-    with TemporaryDirectory() as temporary:
-        temp = Path(temporary)
-        objects = []
-        here = Path(__file__).resolve().parent
-        sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
-        previous = here.parent / "ViewerCount152"
-        sources.extend(previous / name for name in ("home_button.s", "DockReturn.s", "OriginReturn.s"))
-        sources.extend((here / "AdaptiveMPV.s", previous / "AdaptiveAV.s"))
-        for source in sources:
-            obj = temp / source.with_suffix(".o").name
-            subprocess.run(["aarch64-linux-gnu-as", "--defsym", "LILITE_BUILD_78=1", source, "-o", obj], check=True)
-            objects.append(obj)
-        elf = temp / "adapters.elf"
-        sections = [f"--section-start={key}={address:#x}" for key, address in SECTIONS.items()]
-        bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS,
-                    **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS}
-        symbols = [f"--defsym={key}={address:#x}" for key, address in bindings.items()]
-        subprocess.run(["aarch64-linux-gnu-ld", "-e", "_LiLite150DetailRow", f"-Ttext={ROW:#x}",
-                        *sections, *symbols, *objects, "-o", elf], check=True)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        keep = [f"--only-section={section}" for section in (".text", *SECTIONS)]
-        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", *keep, elf, output], check=True)
+    here = Path(__file__).resolve().parent
+    previous = here.parent / "ViewerCount152"
+    sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
+    sources.extend(previous / name for name in ("home_button.s", "DockReturn.s", "OriginReturn.s"))
+    sources.extend((here / "AdaptiveMPV.s", previous / "AdaptiveAV.s"))
+    bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS,
+                **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS}
+    assemble_sections(output, ROW, SECTIONS, bindings, sources)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 // LiLite ordinary video detail, ArchiveMetadata.trailing.
 // The caller has just copied the displayed Video into the row register and initialized
 // every preceding stored property. The original trailing value was nil.
-.ifdef LILITE_BUILD_78
+.ifdef LILITE_DETAIL_ROW_X25
 row     .req x25
 .set DETAIL_METADATA, 0x90
 .else

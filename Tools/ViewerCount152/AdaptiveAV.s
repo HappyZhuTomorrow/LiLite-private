@@ -1,4 +1,10 @@
-// App-specific ordinary DASH AVPlayerItem and quality-menu bindings for build 77.
+// Each audited build supplies its changeQuality async-frame offsets.
+.ifndef LiLiteManualVideoOffset
+.set LiLiteManualVideoOffset, 0xb7
+.endif
+.ifndef LiLiteQualityResultOffset
+.set LiLiteQualityResultOffset, 0x208
+.endif
 .section .lilite_abr_av,"ax",@progbits
 .p2align 2
 .global LiLite152AVURL
@@ -16,7 +22,7 @@ LiLite152AVURL:
 .org 0x30
 .global LiLite152ManualEnter
 LiLite152ManualEnter:
-    ldrb    w8, [x22, #0xb7]        // manualVideo flag stored by changeQuality before main actor hop
+    ldrb    w8, [x22, #LiLiteManualVideoOffset]        // manualVideo flag stored by changeQuality before main actor hop
     cbz     w8, .Ljoin
     str     x30, [sp, #-16]!
     ldr     x0, [x22, #0xb20]
@@ -26,7 +32,7 @@ LiLite152ManualEnter:
     blr     x16
     ldr     x30, [sp], #16
 .Ljoin:
-    add     x0, x22, #0x208         // original local result buffer
+    add     x0, x22, #LiLiteQualityResultOffset         // original local result buffer
     ret
 
 .org 0x60
