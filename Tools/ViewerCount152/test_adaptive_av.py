@@ -38,6 +38,7 @@ class AVSites(NamedTuple):
     saved_manual: int
     manual_flag: int = 0xb7
     result_buffer: int = 0x208
+    model_offset: int = 0xb20
 
 
 BUILD77 = AVSites(
@@ -106,7 +107,7 @@ class Machine:
         self.calls[offset + self.slide] = action
 
     def test(self):
-        self.put(CTX + 0xb20, OWNER)
+        self.put(CTX + self.sites.model_offset, OWNER)
         self.setx(22, CTX)
         for selected in [NSURL, MASTER]:
             def av():
@@ -222,7 +223,7 @@ def verify(host, framework=None, original=False, sites=BUILD77):
     for offset, before, after in AV_ADAPTIVE:
         assert host[offset:offset + 4].hex() == (before if original else after), hex(offset)
     # The saved user action still uses changeQuality's common, actor-isolated continuation.
-    assert host[sites.saved_model:sites.saved_model + 4].hex() == "d49205f9"  # PlayerModel saved in async frame
+    assert u32(host, sites.saved_model) == (0xf90002d4 | ((sites.model_offset // 8) << 10))  # PlayerModel saved in async frame
     # strb w2, [x22, #manualVideo]
     assert u32(host, sites.saved_manual) == (0x390002c2 | (sites.manual_flag << 10))
     if original: return

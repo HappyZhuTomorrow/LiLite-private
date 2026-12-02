@@ -1,5 +1,9 @@
 // Only for the ordinary 1.0.53 (78) MPVCore entry points. These callbacks run
 // inline on the same queues as the upstream methods they augment.
+.ifndef LiLiteAudioWord0
+.set LiLiteAudioWord0, 0xd0
+.set LiLiteAudioWord1, 0xc0
+.endif
 .section .lilite_abr_mpv,"ax",@progbits
 .p2align 2
 .global LiLite152ABRMPV
@@ -55,8 +59,8 @@ LiLite152ABRMPV:
     // loadfile takes handle, video, referrer, agent, pause and entryID-out in x0..x5.
     // The caller later puts these exact two Optional<String> words into its audio job.
     // Borrow a copy until Swift returns, so bandwidth uses the chosen native audio track.
-    ldur    x9, [x29, #-0xd0]
-    ldur    x10, [x29, #-0xc0]
+    ldur    x9, [x29, #-LiLiteAudioWord0]
+    ldur    x10, [x29, #-LiLiteAudioWord1]
     sub     sp, sp, #32
     stp     x9, x10, [sp, #16]
     add     x9, sp, #16

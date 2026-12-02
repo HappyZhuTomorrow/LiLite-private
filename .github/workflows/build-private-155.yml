@@ -1,0 +1,15 @@
+name: Build private LiLite 1.0.55
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-private-release.yml
+    with:
+      mainline: '1.0.55'
+      revision: '01'
+      host-tools: Tools/ViewerCount155
+      navigation-runner: xcode-27

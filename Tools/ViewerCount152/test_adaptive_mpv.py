@@ -25,6 +25,8 @@ class LoadABI(NamedTuple):
     handle_instruction: str
     playlist_id_out: bool
     host_sha256: str
+    audio_word0: int = 0xd0
+    audio_word1: int = 0xc0
 
 
 BUILD77 = LoadABI(22, 0x1096690, "da0e40f9", False,
@@ -113,8 +115,8 @@ def run(image, slide, stock, abi=BUILD77):
         vm.reg_write(register, value)
     if abi.playlist_id_out:
         vm.reg_write(X[29], fp)
-        vm.mem_write(fp - 0xd0, struct.pack("<Q", audio_words[0]))
-        vm.mem_write(fp - 0xc0, struct.pack("<Q", audio_words[1]))
+        vm.mem_write(fp - abi.audio_word0, struct.pack("<Q", audio_words[0]))
+        vm.mem_write(fp - abi.audio_word1, struct.pack("<Q", audio_words[1]))
     vm.reg_write(X[abi.core_register], CORE)
     vm.reg_write(reg.UC_ARM64_REG_D0, offset_bits)
     execute(load)

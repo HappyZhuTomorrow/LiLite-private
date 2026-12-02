@@ -5,13 +5,16 @@
 .ifndef LiLiteQualityResultOffset
 .set LiLiteQualityResultOffset, 0x208
 .endif
+.ifndef LiLiteQualityModelOffset
+.set LiLiteQualityModelOffset, 0xb20
+.endif
 .section .lilite_abr_av,"ax",@progbits
 .p2align 2
 .global LiLite152AVURL
 LiLite152AVURL:
     str     x30, [sp, #-16]!
     mov     x1, x0                  // Owned result of Foundation.URL._bridgeToObjectiveC()
-    ldr     x0, [x22, #0xb20]       // changeQuality's retained PlayerModel
+    ldr     x0, [x22, #LiLiteQualityModelOffset]       // changeQuality's retained PlayerModel
     adrp    x16, LiLite152AVMasterGOT
     ldr     x16, [x16, :lo12:LiLite152AVMasterGOT]
     blr     x16                     // returns one owned NSURL, including on fallback
@@ -25,7 +28,7 @@ LiLite152ManualEnter:
     ldrb    w8, [x22, #LiLiteManualVideoOffset]        // manualVideo flag stored by changeQuality before main actor hop
     cbz     w8, .Ljoin
     str     x30, [sp, #-16]!
-    ldr     x0, [x22, #0xb20]
+    ldr     x0, [x22, #LiLiteQualityModelOffset]
     mov     w1, #0
     adrp    x16, LiLite152ManualQualityGOT
     ldr     x16, [x16, :lo12:LiLite152ManualQualityGOT]
