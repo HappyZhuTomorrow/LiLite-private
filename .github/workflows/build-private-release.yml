@@ -12,6 +12,9 @@ on:
       host-tools:
         required: true
         type: string
+      navigation-runner:
+        type: string
+        default: macos-15
 
 permissions:
   contents: read
@@ -78,9 +81,9 @@ jobs:
           py="$RUNNER_TEMP/tests/bin/python"
           "$py" "$HOST_TOOLS/private_ipa.py" "$RUNNER_TEMP/official.ipa" "$RUNNER_TEMP/adapters.bin" \
             "$RUNNER_TEMP/LiLiteViewers" "dist/$IPA_NAME"
-          for check in test_detail test_now_playing test_audio test_card test_home_navigation test_home_button test_dock test_origin_transition test_adaptive_mpv test_adaptive_av; do
-            "$py" "$HOST_TOOLS/$check.py" "$RUNNER_TEMP/official.ipa" --original
-            "$py" "$HOST_TOOLS/$check.py" "dist/$IPA_NAME"
+          for check in "$HOST_TOOLS"/test_*.py; do
+            "$py" "$check" "$RUNNER_TEMP/official.ipa" --original
+            "$py" "$check" "dist/$IPA_NAME"
           done
       - name: Validate imports and trial-sign an unpacked copy
         run: |
@@ -125,7 +128,7 @@ jobs:
           "$RUNNER_TEMP/media-qa/bin/python" Tools/ViewerCount152/Checks/test_adaptive_delivery.py
 
   navigation-ui:
-    runs-on: macos-15
+    runs-on: ${{ inputs.navigation-runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

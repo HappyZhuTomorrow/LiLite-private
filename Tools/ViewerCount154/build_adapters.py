@@ -10,6 +10,7 @@ from audio import AUDIO_SYMBOLS
 from card import CARD_SYMBOLS
 from detail import ROW, SYMBOLS
 from dock import DOCK_SYMBOLS
+from dock_scroll import SCROLL_ENTRY, SCROLL_SYMBOLS
 from home_button import HOME_SYMBOLS
 from origin_transition import ORIGIN_SYMBOLS
 
@@ -28,6 +29,7 @@ SECTIONS = {
     ".lilite_origin": ROW + 0xB00,
     ".lilite_abr_mpv": MPV_ENTRY,
     ".lilite_abr_av": AV_ENTRY,
+    ".lilite_dock_scroll": SCROLL_ENTRY,
 }
 
 
@@ -36,9 +38,9 @@ def assemble(output: Path):
     previous = here.parent / "ViewerCount152"
     sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
     sources.extend(previous / name for name in ("home_button.s", "DockReturn.s", "OriginReturn.s"))
-    sources.extend((here.parent / "ViewerCount153" / "AdaptiveMPV.s", here / "AdaptiveAV.s"))
+    sources.extend((here.parent / "ViewerCount153" / "AdaptiveMPV.s", here / "AdaptiveAV.s", here / "DockScroll.s"))
     bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS,
-                **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS}
+                **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS, **SCROLL_SYMBOLS}
     assemble_sections(output, ROW, SECTIONS, bindings, sources)
 
 

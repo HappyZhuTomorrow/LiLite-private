@@ -44,7 +44,7 @@ def check_host(ipa, original):
     else:
         instruction, = struct.unpack("<I", site)
         assert instruction == (0x94000000 | ((ROW - BASE - CALL_SITE) // 4))
-        version = "1.0.54.01"
+        version = "1.0.54.02"
         assert info["LiLiteRevision"] == version.rsplit(".", 1)[1]
         literal = VERSION_LITERAL - BASE
         assert host[literal:literal + 16] == version.encode("ascii").ljust(15, b"\0") + b"\xe9"

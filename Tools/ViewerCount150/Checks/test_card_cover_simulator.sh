@@ -23,7 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Reuse an installed iPhone model/runtime pair, in a disposable simulator.
+# Prefer the newest installed iOS runtime; break ties using an ordinary iPhone model.
 xcrun simctl list -j devices available > "$temp/devices.json"
 pair=$(python3 - "$temp/devices.json" <<'PY'
 import json, re, sys
@@ -39,7 +39,7 @@ for runtime, devices in inventory.items():
         name = model.rsplit(".", 1)[-1]
         if device.get("isAvailable") and name.startswith("iPhone"):
             ordinary = re.fullmatch(r"iPhone-\d+(?:-Pro(?:-Max)?)?", name) is not None
-            pairs.append((ordinary, tuple(map(int, version[1].split("-"))), name.endswith("-Pro"), runtime, model))
+            pairs.append((tuple(map(int, version[1].split("-"))), ordinary, name.endswith("-Pro"), runtime, model))
 if not pairs:
     sys.exit("No installed iPhone simulator and runtime")
 *_, runtime, model = max(pairs)
@@ -47,6 +47,7 @@ print(model, runtime)
 PY
 )
 read -r model runtime <<< "$pair"
+echo "UIKit simulator: $model on $runtime"
 device=$(xcrun simctl create "LiLiteCardCover-$$" "$model" "$runtime")
 xcrun simctl boot "$device"
 
