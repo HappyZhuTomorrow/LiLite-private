@@ -14,6 +14,7 @@ from dock_scroll import SCROLL_ENTRY, SCROLL_SYMBOLS
 from home_button import HOME_SYMBOLS
 from now_playing import MEDIA_ENTRY, MEDIA_SYMBOLS
 from origin_transition import ORIGIN_SYMBOLS
+from reply_height import REPLY_ENTRY, REPLY_SYMBOLS
 
 SHARED = Path(__file__).resolve().parents[1] / "ViewerCount150"
 sys.path.append(str(SHARED))
@@ -32,6 +33,7 @@ SECTIONS = {
     ".lilite_abr_av": AV_ENTRY,
     ".lilite_dock_scroll": SCROLL_ENTRY,
     ".lilite_media": MEDIA_ENTRY,
+    ".lilite_reply_height": REPLY_ENTRY,
 }
 
 
@@ -41,9 +43,11 @@ def assemble(output: Path):
     sources = [SHARED / name for name in ("DetailRow.s", "AudioResume.s", "CardCover.s")]
     sources.extend(previous / name for name in ("home_button.s", "DockReturn.s", "OriginReturn.s"))
     sources.extend((here / "AdaptiveMPV.s", here / "AdaptiveAV.s",
-                    here.parent / "ViewerCount154" / "DockScroll.s", here / "NowPlaying.s"))
+                    here.parent / "ViewerCount154" / "DockScroll.s", here / "NowPlaying.s",
+                    here / "ReplyHeight.s"))
     bindings = {**SYMBOLS, **AUDIO_SYMBOLS, **CARD_SYMBOLS, **HOME_SYMBOLS, **DOCK_SYMBOLS,
-                **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS, **SCROLL_SYMBOLS, **MEDIA_SYMBOLS}
+                **ORIGIN_SYMBOLS, **MPV_SYMBOLS, **AV_SYMBOLS, **SCROLL_SYMBOLS, **MEDIA_SYMBOLS,
+                **REPLY_SYMBOLS}
     assemble_sections(output, ROW, SECTIONS, bindings, sources)
 
 

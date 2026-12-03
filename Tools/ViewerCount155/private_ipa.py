@@ -16,13 +16,14 @@ from dock_scroll import DOCK_SCROLL
 from home_button import HOME_BUTTON
 from now_playing import NOW_PLAYING
 from origin_transition import ORIGIN_PATCH
+from reply_height import REPLY_HEIGHT
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "ViewerCount150"))
 from package_ipa import link_detail, write_package
 
 OFFICIAL = "0d236b60c31ec55158e0d4d7ecbcb8683f37b28cef1ed0b2d3f901df84aa342c"
-ADAPTER_DIGEST = "1c9e0e2e47a004f89fb161bae8eae1f23211acab8e81d6c6aacdc049e96fc88b"
-REVISION = "01"
+ADAPTER_DIGEST = "b7397e42bdec5ca338a686c96c31e0591e79f5805f85016bb8a1ccd59eb363eb"
+REVISION = "02"
 
 
 def patch_player(original: bytes, adapters: bytes):
@@ -36,7 +37,7 @@ def patch_player(original: bytes, adapters: bytes):
     row[offset:offset + 16] = display.ljust(15, b"\0") + bytes([0xE0 | len(display)])
     host = bytearray(link_detail(original, row, player_navigation=True))
     for offset, old, new in (*NOW_PLAYING, *AUDIO_RESUME, *ABOUT, *CARD_CLOSE, *DOCK_CLOSE, *HOME_BUTTON, *ORIGIN_PATCH,
-                             *MPV_PATCH, *AV_ADAPTIVE, *DOCK_REFRESH, *DOCK_SCROLL):
+                             *MPV_PATCH, *AV_ADAPTIVE, *DOCK_REFRESH, *DOCK_SCROLL, *REPLY_HEIGHT):
         expected, replacement = bytes.fromhex(old), bytes.fromhex(new)
         if len(expected) != len(replacement) or host[offset:offset + len(expected)] != expected:
             raise ValueError(f"Unexpected 1.0.55 instruction at {offset:#x}")
