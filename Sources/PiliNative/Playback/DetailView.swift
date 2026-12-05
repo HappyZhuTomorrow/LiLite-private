@@ -70,7 +70,6 @@ struct DetailView: View {
   @State private var detailError: String?
   @State private var reload = 0
   @State private var retryPlayback = 0
-  @State private var brightness: CGFloat?
   @AppStorage("play.subtitleSize") private var subtitleSize = 16.0
   @State private var danmakuList = false
   @State private var playbackOptions = false
@@ -830,11 +829,8 @@ struct DetailView: View {
         }
       }
       .modifier(VideoPageAppearance()).modifier(PlaybackEdgeInsets())
-      .onAppear { if brightness == nil { brightness = WindowMetrics.brightness } }
       .videoPageNavigation(stopOnDisappear: !theater && !sponsorPanel && !playbackOptions && !danmakuList && !listen) {
         model.leavePlaybackPage()
-        if let brightness { WindowMetrics.brightness = brightness }
-        brightness = nil
       }
   }
 }

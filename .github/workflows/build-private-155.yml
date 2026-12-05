@@ -10,6 +10,6 @@ jobs:
     uses: ./.github/workflows/build-private-release.yml
     with:
       mainline: '1.0.55'
-      revision: '02'
+      revision: '03'
       host-tools: Tools/ViewerCount155
       navigation-runner: xcode-27
